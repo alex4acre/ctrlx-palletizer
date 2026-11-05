@@ -35,8 +35,9 @@ def main():
         from app.framework.provider import NodeRegistry
         from app.provider import register
         registry = NodeRegistry(dl.provider, app.NAME, log=rt.log)
-        register(registry, core)
+        branch = register(registry, core)
         rt.at_stop(registry.clear)
+        rt.at_stop(branch.unregister)
     core.start()
     rt.log(f"Configuration: {core.settings.path}")
 

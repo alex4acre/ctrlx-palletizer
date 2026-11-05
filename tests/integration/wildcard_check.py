@@ -23,67 +23,14 @@ import ctrlxdatalayer
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from app.framework.bus import BusError, DatalayerBus  # noqa: E402
 from app.framework.provider import NodeRegistry  # noqa: E402
-from app.wildcard import Branch, Leaf, WildcardBranch  # noqa: E402
+from app.patterns import Patterns, demo_table  # noqa: E402
+from app.wildcard import WildcardBranch  # noqa: E402
 
 R = "palletizer"
 
 
 def make_table(version, layers=3, per_layer=4):
-    """{id: {ver: [[place array, ...] per layer]}}"""
-    places = []
-    n = 0
-    for lay in range(1, layers + 1):
-        row = []
-        for p in range(1, per_layer + 1):
-            n += 1
-            row.append([100.0 * p, 50.0 * lay, 250.0 * lay, 90.0 * (p % 2), 0, 0, 50, lay, p, n, 0, 0, 0, 0])
-        places.append(row)
-    return {"case-a": {version: places}}
-
-
-class Patterns:
-    def __init__(self):
-        self.table = make_table("v1")
-
-    def resolve(self, parts):
-        t = self.table                                    # one reference: a swap is atomic for a reader
-        if not parts:
-            return Branch(sorted(t), "Saved pallet patterns")
-        versions = t[parts[0]]
-        if len(parts) == 1:
-            return Branch(sorted(versions), "Versions")
-        layers = versions[parts[1]]
-        flat = [p for row in layers for p in row]
-        rest = parts[2:]
-        if not rest:
-            return Branch(["layer", "layer-count", "place", "place-count"], "Pattern version")
-        if rest == ["layer-count"]:
-            return Leaf("int64", "Number of layers", len(layers))
-        if rest == ["place-count"]:
-            return Leaf("int64", "Cases on the pallet", len(flat))
-        if rest == ["place"]:
-            return Branch([str(i) for i in range(1, len(flat) + 1)], "Places by running number")
-        if len(rest) == 2 and rest[0] == "place":
-            return Leaf("array-of-float64", "Place array", flat[index(rest[1], len(flat))])
-        if rest == ["layer"]:
-            return Branch([str(i) for i in range(1, len(layers) + 1)], "Layers")
-        if rest[0] == "layer" and len(rest) >= 2:
-            row = layers[index(rest[1], len(layers))]
-            if len(rest) == 2:
-                return Branch(["place", "place-count"], "Layer")
-            if rest[2:] == ["place-count"]:
-                return Leaf("int64", "Cases in the layer", len(row))
-            if rest[2:] == ["place"]:
-                return Branch([str(i) for i in range(1, len(row) + 1)], "Places in the layer")
-            if len(rest) == 4 and rest[2] == "place":
-                return Leaf("array-of-float64", "Place array", row[index(rest[3], len(row))])
-        raise KeyError("/".join(parts))
-
-
-def index(text, count):
-    if not text.isdigit() or not 1 <= int(text) <= count:
-        raise KeyError(text)
-    return int(text) - 1
+    return demo_table(version, layers, per_layer)
 
 
 def run(check):
@@ -142,7 +89,8 @@ def run(check):
         expect(lambda: meta(f"{P}/place/7"), "metadata of a place", ("Variable", "types/datalayer/array-of-float64"))
         expect(lambda: meta(f"{P}/layer-count"), "metadata of layer-count", ("Variable", "types/datalayer/int64"))
         expect(lambda: meta(f"{P}/layer")[0], "metadata of a branch", "Folder")
-        expect(lambda: bus.metadata(f"{P}/place/7")["description"], "description of a place", "Place array")
+        expect(lambda: bus.metadata(f"{P}/place/7")["description"], "description of a place",
+               "Place array (x y z c dx dy dz layer place n slip group a b)")
 
         # errors
         bad = ("DL_INVALID_ADDRESS",)

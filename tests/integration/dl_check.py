@@ -45,13 +45,17 @@ def main():
     tmp = tempfile.TemporaryDirectory()
     core = Core(tmp.name, bus, log=print)
     registry = NodeRegistry(provider, R, log=print)
-    register(registry, core)
+    branch = register(registry, core)
     core.start()
     time.sleep(0.5)
     try:
         check(bus.is_connected(), "client connected")
         children = bus.browse(R)
-        check(sorted(children) == ["counter", "setpoint", "state"], f"browse {R} -> {children}")
+        check(sorted(children) == ["active", "counter", "format", "patterns", "setpoint", "state"], f"browse {R} -> {children}")
+        check(bus.read(f"{R}/format") == 1, "read format")
+        check(bus.read(f"{R}/active/pattern") == "case-a/v1", "read active/pattern")
+        check(bus.read(f"{R}/patterns/case-a/v1/place-count") == 12, "read demo place-count")
+        check(bus.read(f"{R}/patterns/case-a/v1/place/7")[9] == 7.0, "read demo place 7")
         check(isinstance(bus.read(f"{R}/counter"), int), "read counter (uint64)")
         check(bus.read(f"{R}/setpoint") == 0.0, "read setpoint (float64)")
         bus.write(f"{R}/setpoint", 4.25)
@@ -64,6 +68,7 @@ def main():
         except BusError as e:
             check(e.code == "DL_PERMISSION_DENIED", f"writing the read-only counter is refused ({e.code})")
     finally:
+        branch.unregister()
         registry.clear()
         core.stop()
         bus.close()
