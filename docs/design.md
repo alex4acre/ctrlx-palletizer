@@ -243,7 +243,16 @@ The running-number form lets the PLC keep a single counter. Both forms return th
 - Subscriptions to the wildcard branch aren't supported in version 1; the consumers read.
 - The framework has no wildcard helper yet. It stays in the app until it has proved itself, then
   goes to the reviewer as a baseline proposal (§11).
-- **Must be checked first in `smtest` with the real library:**
+- **Checked 2026-11-05 in `smtest` with the real library 3.5.2 (local broker), all passed**
+  (`tests/integration/wildcard_check.py`, run by `dl_container.sh check`):
+  - fixed nodes and a `palletizer/patterns/**` registration side by side; browse of `palletizer`
+    lists both
+  - browse at every level, metadata (Folder / int64 / array-of-float64), unknown addresses →
+    `DL_INVALID_ADDRESS`, write → `DL_PERMISSION_DENIED`
+  - a table swap shows on the next read; 0.64 ms per read; 4 clients × 200 reads in parallel with no
+    wrong answers
+  - Not checked yet (needs the device): REST reads, PLC reads, and timing on a real core.
+- What was to be checked:
   - fixed nodes and a `**` registration side by side under one root
   - browse at each level
   - metadata types

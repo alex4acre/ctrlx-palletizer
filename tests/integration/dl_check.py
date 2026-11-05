@@ -19,6 +19,7 @@ import time
 import ctrlxdatalayer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app  # noqa: E402
 from app.core import Core  # noqa: E402
 from app.framework.bus import BusError, DatalayerBus  # noqa: E402
@@ -70,6 +71,9 @@ def main():
         provider.close()
         system.stop(True)
         tmp.cleanup()
+    print("== wildcard branch (tests/integration/wildcard_check.py)", flush=True)
+    import wildcard_check
+    wildcard_check.run(check)
     print("FAILED: " + "; ".join(failures) if failures else "ALL OK", flush=True)
     return 1 if failures else 0
 
