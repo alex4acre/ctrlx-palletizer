@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.boschrexroth.com/ctrlx-automation/ctrlx-core/apps/package-manifest/package-manifest.v1.6.schema.json",
+  "version": "1.0.0",
+  "id": "palletizer",
+  "services": {
+    "proxyMapping": [
+      {
+        "name": "palletizer.web",
+        "url": "/palletizer",
+        "binding": "unix://{$SNAP_DATA}/package-run/palletizer/web.sock",
+        "restricted": [
+          "/palletizer/api"
+        ]
+      }
+    ]
+  },
+  "menus": {
+    "sidebar": [
+      {
+        "id": "palletizer",
+        "title": "Palletizer",
+        "icon": "bosch-ic-automation",
+        "link": "/palletizer/?token=${bearertoken}",
+        "target": "embedded",
+        "items": []
+      }
+    ],
+    "overview": [
+      {
+        "id": "palletizer",
+        "title": "Palletizer",
+        "description": "Pallet patterns with optimized place positions on the Data Layer",
+        "icon": "bosch-ic-automation",
+        "link": "/palletizer/?token=${bearertoken}"
+      }
+    ]
+  },
+  "commands": {
+    "activeConfiguration": {
+      "load": [
+        {
+          "id": "palletizer",
+          "subject": "Palletizer configuration",
+          "url": "/palletizer/api/v1/admin/cfg/load"
+        }
+      ],
+      "save": [
+        {
+          "id": "palletizer",
+          "subject": "Palletizer configuration",
+          "url": "/palletizer/api/v1/admin/cfg/save"
+        }
+      ]
+    }
+  },
+  "configuration": {
+    "appDirectories": [
+      {
+        "name": "palletizer",
+        "description": "Palletizer configuration",
+        "icon": "bosch-ic-automation",
+        "copyOnLoad": true,
+        "writeProtected": false
+      }
+    ],
+    "appPrivateFiles": [
+      "^palletizer/.*\\.tmp$"
+    ]
+  }
+}
