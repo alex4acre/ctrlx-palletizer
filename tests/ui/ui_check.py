@@ -135,6 +135,12 @@ try:
     b.check(b.until("!$('edit-bar').hidden && T.fresh() && document.querySelectorAll('#layer-svg rect.case.grab').length === 16"),
             "editor open with the 16 cases of layer 1")
     b.shot("6-editor")
+    missing = b.js("""return [...document.querySelectorAll('button, input, select, .chip, .hint[id]')]
+        .filter(e => e.offsetParent !== null && !e.closest('[title]') && e.type !== 'radio')
+        .map(e => e.id || e.textContent.trim().slice(0, 30) || e.outerHTML.slice(0, 60))""")
+    b.check(not missing, "every visible button, field and status has a hint " + (str(missing) if missing else ""))
+    b.check(b.js("return !$('tray-0').textContent.trim() && !$('ed-turn').textContent.trim() && !!$('ed-remove').querySelector('svg')"),
+            "tray, turn and remove are symbols without words")
     # drag case 0 onto its neighbour: it turns red, and the core reports the overlap
     b.js("const b0 = S.edit.layers[0].boxes[0]; window._b0 = b0.slice(); "
          "T.drag(document.querySelector('#layer-svg rect[data-i=\"0\"]'), S.edit.layers[0].boxes[1][0] + 150, S.edit.layers[0].boxes[1][1] + 100)")
@@ -178,7 +184,7 @@ try:
             "+ Layer continues the alternation")
     b.click("#ed-fill")
     b.check(b.until("T.fresh() && !$('banner').hidden && /layer\\(s\\) added|No more layers fit/.test($('banner').textContent)"),
-            "Fill to limit adds layers up to the load limits (or says none fit)")
+            "Add layers to max: up to the load limits (or says none fit)")
     # save it: a new version with the layout
     b.click("#save")
     b.check(b.until("$('saved-as').textContent.includes('case-a-on-eur/v3') && $('edit-bar').hidden"), "hand-built layout saved as v3")

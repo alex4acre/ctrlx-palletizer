@@ -160,19 +160,20 @@ function renderCandidates() {
     const el = document.createElement("button");
     el.className = "cand" + (S.cand && !S.saved && c.id === S.cand.id ? " sel" : "");
     el.id = "cand-" + i;
+    el.title = "Show this candidate in the layer view below";
     const s = c.scores;
     const badges = [];
-    if (s.optimal) badges.push('<span class="badge ok">optimal</span>');
-    if (c.blocking) badges.push('<span class="badge err">blocked path</span>');
-    else if (c.warnings.length) badges.push(`<span class="badge warn">${c.warnings.length} warning${c.warnings.length > 1 ? "s" : ""}</span>`);
+    if (s.optimal) badges.push('<span class="badge ok" title="As many cases per layer as the area allows: no pattern can hold more">optimal</span>');
+    if (c.blocking) badges.push('<span class="badge err" title="The approach of at least one case crosses a case placed before it">blocked path</span>');
+    else if (c.warnings.length) badges.push(`<span class="badge warn" title="${esc(c.warnings.join("\n"))}">${c.warnings.length} warning${c.warnings.length > 1 ? "s" : ""}</span>`);
     el.innerHTML = `<svg></svg>
       <div class="big">${c.perLayer} <small>per layer · ${c.total} total</small></div>
       <div class="name">${esc(c.name)}</div>
       <div class="scores">
-        <span>Area</span><span>${fmt(s.area, 0, " %")}</span>
-        <span>Stability</span><span>${fmt(s.stability, 0, " %")}</span>
-        <span>Labels out</span><span>${fmt(s.labelOut, 0, " %")}</span>
-        <span>Path/case</span><span>${fmt(s.pathPerCase, 2, " m")}</span>
+        <span title="${HINT.area}">Area</span><span>${fmt(s.area, 0, " %")}</span>
+        <span title="${HINT.stability}">Stability</span><span>${fmt(s.stability, 0, " %")}</span>
+        <span title="${HINT.labels}">Labels out</span><span>${fmt(s.labelOut, 0, " %")}</span>
+        <span title="${HINT.path}">Path/case</span><span>${fmt(s.pathPerCase, 2, " m")}</span>
       </div>
       <div>${badges.join("")}</div>`;
     drawLayer(el.querySelector("svg"), c, 0, { thumb: true });
@@ -180,6 +181,14 @@ function renderCandidates() {
     box.appendChild(el);
   });
 }
+
+const HINT = {
+  area: "Share of the pallet area covered by the cases of the fullest layer",
+  stability: "How well each layer rests on the one below: support of each case (capped at 100 %), counted fully if it rests on 2 or more cases, 60 % if on one; the weakest layer pair counts",
+  labels: "Share of the outer cases whose label side faces outward",
+  path: "Estimated robot path per case: pick point to approach point to place and back",
+  lowest: "The smallest share of its base any case rests on; below Minimum support it is flagged",
+};
 
 function esc(t) {
   return String(t).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
@@ -209,16 +218,16 @@ const LAYER_B_TEXT = { none: "same as A", rotate180: "turned 180°", "mirror-x":
 
 function renderFacts(c) {
   const w = $("cand-warnings");
-  w.innerHTML = c.warnings.map((t) => `<div class="warn-line">${esc(t)}</div>`).join("");
+  w.innerHTML = c.warnings.map((t) => `<div class="warn-line" title="${/overlap|empty/.test(t) ? "Must be fixed before saving" : "A warning: the pattern can still be saved"}">${esc(t)}</div>`).join("");
   const s = c.scores;
   $("cand-facts").innerHTML = `
-    <dt>Cases</dt><dd>${c.perLayer !== null ? `${c.perLayer} per layer × ${c.layers} = ${c.total}` : `${c.total} in ${c.layers} layers`}</dd>
-    <dt>Layers</dt><dd>${LAYER_B_TEXT[c.layerB] || c.layerB}</dd>
-    <dt>Stack height</dt><dd>${fmt(c.view.height, 0, " mm")}</dd>
-    <dt>Area used</dt><dd>${fmt(s.area, 1, " %")}</dd>
-    <dt>Stability</dt><dd>${fmt(s.stability, 0, " %")}${s.minSupport !== null ? ` (lowest support ${fmt(s.minSupport, 0, " %")})` : ""}</dd>
-    <dt>Labels out</dt><dd>${fmt(s.labelOut, 0, " %")}</dd>
-    <dt>Path per case</dt><dd>${fmt(s.pathPerCase, 2, " m")}</dd>`;
+    <dt title="Cases per layer, layers and cases on the whole pallet">Cases</dt><dd>${c.perLayer !== null ? `${c.perLayer} per layer × ${c.layers} = ${c.total}` : `${c.total} in ${c.layers} layers`}</dd>
+    <dt title="How the layers above the first are made">Layers</dt><dd>${LAYER_B_TEXT[c.layerB] || c.layerB}</dd>
+    <dt title="Height of the load: cases plus slip sheets">Stack height</dt><dd>${fmt(c.view.height, 0, " mm")}</dd>
+    <dt title="${HINT.area}">Area used</dt><dd>${fmt(s.area, 1, " %")}</dd>
+    <dt title="${HINT.stability}. Lowest support: ${HINT.lowest}">Stability</dt><dd>${fmt(s.stability, 0, " %")}${s.minSupport !== null ? ` (lowest support ${fmt(s.minSupport, 0, " %")})` : ""}</dd>
+    <dt title="${HINT.labels}">Labels out</dt><dd>${fmt(s.labelOut, 0, " %")}</dd>
+    <dt title="${HINT.path}">Path per case</dt><dd>${fmt(s.pathPerCase, 2, " m")}</dd>`;
   $("edit-start").hidden = !!S.edit;
 }
 
@@ -455,7 +464,7 @@ function renderDataLayer(place) {
     ["Case by running number", nodePath(p ? `place/${p.n}` : "place/<n>")],
   ];
   $("dl-paths").innerHTML = rows.map(([k, path], i) =>
-    `<tr><td>${k}</td><td><code>${esc(path)}</code></td><td><button data-copy="${i}">Copy</button></td></tr>`).join("");
+    `<tr><td>${k}</td><td><code>${esc(path)}</code></td><td><button data-copy="${i}" title="Copy this path to the clipboard">Copy</button></td></tr>`).join("");
   $("dl-paths").querySelectorAll("button").forEach((b) => {
     b.onclick = () => copy(rows[Number(b.dataset.copy)][1]);
   });
@@ -541,11 +550,11 @@ function renderLibrary() {
         <td>${v.perLayer !== null ? `${v.perLayer} × ${v.layers} = ${v.total}` : `${v.total} in ${v.layers} layers`}${v.kind === "manual" ? " · by hand" : ""}</td>
         <td>${v.pallet.length} × ${v.pallet.width} / ${v.case.length} × ${v.case.width} × ${v.case.height}</td>
         <td class="actions">
-          <button data-a="open">Open</button>
-          <button data-a="activate" ${isActive ? "disabled" : ""}>Activate</button>
-          <button data-a="json">JSON</button>
-          <button data-a="csv">CSV</button>
-          <button data-a="delete" ${isActive ? "disabled title='Activate another version first'" : ""}>Delete</button>
+          <button data-a="open" title="Show this version in the Editor (and edit it by hand from there)">Open</button>
+          <button data-a="activate" ${isActive ? "disabled" : ""} title="Make this version the active pattern (palletizer/active/pattern)">Activate</button>
+          <button data-a="json" title="Download this version as JSON (can be imported again)">JSON</button>
+          <button data-a="csv" title="Download the place positions as a CSV table">CSV</button>
+          <button data-a="delete" ${isActive ? "disabled title='The active version cannot be deleted: activate another version first'" : "title='Delete this version (asks first)'"}>Delete</button>
         </td>`;
       tr.querySelectorAll("button").forEach((b) => { b.onclick = () => patternAction(b.dataset.a, pat, v.version); });
       body.appendChild(tr);
@@ -829,7 +838,7 @@ function renderEditBar() {
   if (E.ordering) note = "Click the cases in the order they are placed. Cases you don't click follow in the automatic order.";
   else if (L.source === "copy") note = `Same cases and order as layer ${L.of}: edit layer ${L.of}, or choose "Own layout" to change this layer alone.`;
   else if (!own) note = `Follows layer ${L.of}; placed in the automatic order. Choose "Own layout" to change this layer alone.`;
-  else if (!L.boxes.length) note = "Drag cases from the tray onto the pallet. Select a case to turn (R), remove (Del) or nudge it (arrow keys; Shift: 1 mm).";
+  else if (!L.boxes.length) note = "Drag a case symbol from the top left onto the pallet. Click a case to select it; then turn it (R), remove it (Delete) or nudge it (arrow keys; Shift: 1 mm).";
   else if (L.order) note = `Place order set by hand for the first ${L.order.length} case(s). Adding or removing a case returns it to the automatic order.`;
   $("ed-note").textContent = note;
 }
@@ -852,6 +861,9 @@ function drawEdit(svg) {
     if (E.ordering && pos < 0) cls += " unordered";
     const r = R(b.x0, b.y0, b.w, b.h, cls, svg);
     r.dataset.i = k;
+    el("title", {}, r).textContent = E.ordering ? "Click to place this case next"
+      : own ? (bad.has(k) ? "Overlaps another case or is outside the allowed area. " : "") + "Drag to move; click to select"
+        : "Part of a layer made from layer " + L.of + ": change that layer, or choose Own layout";
     r.addEventListener("mouseenter", () => {
       if (S.drag || !byI[k]) return;
       S.hover = byI[k];
@@ -1212,10 +1224,13 @@ async function poll() {
   try {
     const s = await api("GET", "/state");
     $("conn").textContent = s.connected ? "Data Layer connected" : "Data Layer offline";
+    $("conn").title = s.connected ? "The app is connected to the ctrlX Data Layer: saved patterns can be read there"
+      : "The app is not connected to the ctrlX Data Layer: the PLC cannot read patterns now";
     $("conn").className = "chip " + (s.connected ? "ok" : "bad");
     if (s.active !== S.library.active) await refreshLibrary();
   } catch (e) {
     $("conn").textContent = "App not reachable";
+    $("conn").title = "The browser gets no answer from the palletizer app";
     $("conn").className = "chip bad";
   }
 }
