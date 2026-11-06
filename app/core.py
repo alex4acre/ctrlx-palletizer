@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: MIT
 
-"""The app's state: the configuration (config.json in the app data of the active configuration) and a cyclic worker.
-
-Replace the example (a counter and a setpoint) with the app's own logic. The file handling (atomic writes, files
-replaced from outside) is in app/framework/appdata.py.
+"""The app's state: the pattern library (app/library.py) and config.json (the editor's last inputs), both in the
+app data of the active configuration. Pattern generation: app/generator.py.
 """
 
 import os
 import threading
 import time
 
+from app import generator
 from app.framework.appdata import JsonFile
+from app.library import Library
 
-DEFAULTS = {"setpoint": 0.0, "cycle_s": 1.0, "note": ""}
+DEFAULTS = {"lastInputs": {}}
 
 
 class ConfigError(ValueError):
@@ -20,19 +20,13 @@ class ConfigError(ValueError):
 
 
 def validate(cfg: dict) -> dict:
-    """The complete configuration from a (partial) one; ConfigError if a value is wrong."""
     out = dict(DEFAULTS)
     for key, value in cfg.items():
         if key not in DEFAULTS:
             raise ConfigError(f"unknown setting {key!r}")
         out[key] = value
-    if isinstance(out["setpoint"], bool) or not isinstance(out["setpoint"], (int, float)):
-        raise ConfigError('"setpoint" must be a number')
-    out["setpoint"] = float(out["setpoint"])
-    if isinstance(out["cycle_s"], bool) or not isinstance(out["cycle_s"], (int, float)) or not 0.05 <= out["cycle_s"] <= 60:
-        raise ConfigError('"cycle_s" must be a number from 0.05 to 60')
-    if not isinstance(out["note"], str):
-        raise ConfigError('"note" must be text')
+    if not isinstance(out["lastInputs"], dict):
+        raise ConfigError('"lastInputs" must be an object')
     return out
 
 
@@ -43,39 +37,49 @@ class Core:
         self.log = log
         self.lock = threading.RLock()
         self.settings = JsonFile(os.path.join(data_dir, "config.json"), validate, log)
-        self.counter = 0
+        self.library = Library(data_dir, log)
         self.started = time.time()
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="worker", daemon=True)
 
     @property
     def config(self) -> dict:
         return self.settings.data
 
-    # --- API used by web.py and provider.py -----------------------------------------------------------
-
     def update_config(self, changes: dict) -> dict:
         return self.settings.update(changes)
 
-    def set_setpoint(self, value: float) -> float:
-        return self.update_config({"setpoint": value})["setpoint"]
+    # --- API used by web.py and provider.py -----------------------------------------------------------
 
     def state(self) -> dict:
-        with self.lock:
-            return {"counter": self.counter, "setpoint": self.config["setpoint"],
-                    "uptime_s": round(time.time() - self.started, 1), "connected": self.bus.is_connected()}
+        lib = self.library.list()
+        return {"connected": self.bus.is_connected(), "active": lib["active"], "patterns": len(lib["patterns"]),
+                "uptime_s": round(time.time() - self.started, 1)}
 
-    # --- worker ------------------------------------------------------------------------------------
+    def generate(self, inputs: dict) -> dict:
+        result = generator.generate(inputs)
+        try:
+            self.update_config({"lastInputs": result["inputs"]})
+        except Exception as e:                     # remembering the inputs is a convenience only
+            self.log(f"Could not keep the last inputs: {e}")
+        return result
+
+    def save(self, pid: str, name: str, inputs: dict, candidate_id: str) -> str:
+        """Generates again from the inputs (the browser's copy of a candidate is not trusted) and saves the chosen
+        candidate as a new version."""
+        result = generator.generate(inputs)
+        for cand in result["candidates"]:
+            if cand["id"] == candidate_id:
+                return self.library.save(pid, name, result["inputs"], cand)
+        raise ValueError(f"candidate {candidate_id!r} is not among the results for these inputs")
+
+    def activate(self, ref: str) -> str:
+        return self.library.activate(ref)
+
+    def reload_if_changed(self):
+        self.settings.reload_if_changed()
+        self.library.reload_if_changed()
 
     def start(self):
-        self._thread.start()
-
-    def _run(self):
-        while not self._stop.wait(self.config["cycle_s"]):
-            with self.lock:
-                self.counter += 1
+        pass
 
     def stop(self):
-        self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(5)
+        pass

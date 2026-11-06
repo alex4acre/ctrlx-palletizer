@@ -2,8 +2,8 @@
 
 """The palletizer/patterns/** branch (docs/design.md section 7), served by app/wildcard.py.
 
-For now this holds a DEMO pattern only (case-a/v1: 3 layers x 4 cases) so the node layout can be tried on a
-device: browse, REST and PLC reads. The optimizer and the pattern library replace the demo table later.
+The table comes from the pattern library (app/library.py: {id: {ver: [[array, ...] per layer]}}); demo_table()
+is a made-up one for the real-library check (tests/integration/wildcard_check.py).
 
   palletizer/patterns                                  browse: pattern ids
   palletizer/patterns/<id>                             browse: versions
@@ -17,7 +17,7 @@ Indexes are 1-based. Place array: x, y, z, c, dx, dy, dz, layer, place in layer,
 pick group, a, b.
 """
 
-from app.wildcard import Branch, Leaf
+from app.tree import Branch, Leaf
 
 FORMAT = 1
 
@@ -43,16 +43,18 @@ def index(text, count):
 
 class Patterns:
 
-    def __init__(self, table=None):
+    def __init__(self, table=None, source=None):
+        """source: a function giving the current table (the library's); otherwise the fixed table (or the demo)."""
         self.table = demo_table() if table is None else table
+        self.source = source
 
     def resolve(self, parts):
-        t = self.table                                    # one reference: a swap is atomic for a reader
+        t = self.source() if self.source else self.table   # one reference: a swap is atomic for a reader
         if not parts:
             return Branch(sorted(t), "Saved pallet patterns")
         versions = t[parts[0]]
         if len(parts) == 1:
-            return Branch(sorted(versions), "Versions of the pattern")
+            return Branch(sorted(versions, key=lambda v: (len(v), v)), "Versions of the pattern")
         layers = versions[parts[1]]
         flat = [p for row in layers for p in row]
         rest = parts[2:]

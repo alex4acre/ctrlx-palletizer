@@ -12,44 +12,187 @@ import urllib.error
 import urllib.request
 
 import app
-from app import web
-from app.core import ConfigError, Core
+from app import generator, web
+from app.core import Core
 from app.fake import FakeBus
 from app.framework.web import TcpServer
+from app.library import Library, NotFound, slug, to_csv
+from app.patterns import Patterns
+from app.tree import Branch, Leaf
 
 BASE = "/" + app.NAME
 
 
-class CoreTest(unittest.TestCase):
+def boxes_of(layer):
+    return [generator.Box(*p["rect"][:4], p["rot"]) for p in layer["places"]]
+
+
+class GeneratorTest(unittest.TestCase):
+
+    def gen(self, **parts):
+        return generator.generate(parts)
+
+    def test_known_counts_on_eur(self):
+        for case, want in (((400, 300), 8), ((300, 200), 16), ((600, 400), 4), ((370, 240), 10)):
+            r = self.gen(case={"length": case[0], "width": case[1]})
+            self.assertEqual(r["candidates"][0]["perLayer"], want, case)
+
+    def test_every_candidate_is_valid(self):
+        for case in ((400, 300), (370, 240), (500, 325), (290, 190), (333, 211)):
+            for faces in ("length", "width"):
+                for oh, gap in ((0, 0), (25, 0), (-20, 5)):
+                    r = self.gen(case={"length": case[0], "width": case[1]}, robot={"faces": faces},
+                                 fit={"overhangLength": oh, "overhangWidth": oh, "gap": gap})
+                    for c in r["candidates"]:
+                        v = c["view"]
+                        for layer in c["layerList"]:
+                            boxes = boxes_of(layer)
+                            for i, b in enumerate(boxes):
+                                self.assertGreaterEqual(b.x0, -v["overhangFront"] - 1e-6)
+                                self.assertLessEqual(b.x1, v["front"] + v["overhangFront"] + 1e-6)
+                                self.assertGreaterEqual(b.y0, -v["overhangDepth"] - 1e-6)
+                                self.assertLessEqual(b.y1, v["depth"] + v["overhangDepth"] + 1e-6)
+                                for o in boxes[i + 1:]:
+                                    self.assertEqual(b.overlap(o), 0.0, (case, c["id"]))
+                                    if gap:
+                                        far_x = b.x1 + gap <= o.x0 + 1e-6 or o.x1 + gap <= b.x0 + 1e-6
+                                        far_y = b.y1 + gap <= o.y0 + 1e-6 or o.y1 + gap <= b.y0 + 1e-6
+                                        self.assertTrue(far_x or far_y, "gap kept")
+                            self.assertEqual([p["n"] for p in layer["places"]],
+                                             sorted(p["n"] for p in layer["places"]))
+                        self.assertEqual([p["n"] for L in c["layerList"] for p in L["places"]],
+                                         list(range(1, c["total"] + 1)))
+
+    def test_place_order_far_side_first_and_no_blocked_paths(self):
+        r = self.gen(case={"length": 400, "width": 300})
+        c = r["candidates"][0]
+        self.assertFalse(c["blocking"])
+        first = c["layerList"][0]["places"][0]
+        self.assertEqual(first["rect"][1] + first["rect"][3], max(p["rect"][1] + p["rect"][3]
+                                                                   for p in c["layerList"][0]["places"]))
+        self.assertEqual(first["approach"][1], -20.0)                     # approach from the robot side
+
+    def test_layers_z_and_slip_sheets(self):
+        r = self.gen(case={"height": 200}, stack={"layers": 3, "slipSheet": {"where": "every", "every": 2,
+                                                                            "thickness": 3}})
+        c = r["candidates"][0]
+        self.assertEqual([L["zTop"] for L in c["layerList"]], [203.0, 403.0, 606.0])
+        self.assertEqual([L["slipSheet"] for L in c["layerList"]], [True, False, True])
+        firsts = [L["places"][0]["array"][10] for L in c["layerList"]]
+        self.assertEqual(firsts, [1.0, 0.0, 1.0])
+        self.assertEqual(c["layerList"][0]["places"][1]["array"][10], 0.0)
+
+    def test_max_layers_by_height_and_weight(self):
+        r = self.gen(case={"height": 250, "weight": 0}, stack={"layers": "max"}, pallet={"maxLoadHeight": 1600})
+        self.assertEqual(r["candidates"][0]["layers"], 6)
+        r = self.gen(case={"height": 250, "weight": 40}, stack={"layers": "max"}, pallet={"maxLoadWeight": 1000})
+        self.assertEqual(r["candidates"][0]["layers"], 3)                 # 8 x 40 kg = 320 kg per layer
+        r = self.gen(case={"height": 250}, stack={"layers": 9})
+        self.assertTrue(any("load height" in w for w in r["candidates"][0]["warnings"]))
+
+    def test_layer_b_interlocks_better_than_a_column_stack(self):
+        r = self.gen(case={"length": 300, "width": 200}, optimize={"goal": "stability"})
+        c = r["candidates"][0]
+        self.assertGreater(c["scores"]["stability"], 90)
+        r = self.gen(case={"length": 300, "width": 200}, stack={"layerB": "none"})
+        self.assertTrue(all(c["scores"]["stability"] <= 60 for c in r["candidates"]))
+
+    def test_goal_changes_the_ranking(self):
+        a = self.gen(case={"length": 400, "width": 300})["candidates"][0]
+        b = self.gen(case={"length": 400, "width": 300}, optimize={"goal": "stability"})["candidates"][0]
+        self.assertGreaterEqual(a["perLayer"], b["perLayer"])
+        self.assertGreaterEqual(b["scores"]["stability"], a["scores"]["stability"])
+
+    def test_corners_transform_to_the_pallet_frame(self):
+        # one 400 x 300 case in a corner of a pallet just big enough: check every origin corner
+        want = {"front-left": (200, 150, 0.0), "front-right": (150, 200, 90.0),
+                "back-right": (200, 150, 0.0), "back-left": (150, 200, 90.0)}
+        for corner, (x, y, cdeg) in want.items():
+            r = self.gen(pallet={"preset": "custom", "length": 400, "width": 300}, case={"length": 400, "width": 300},
+                         robot={"origin": corner}, stack={"layers": 1})
+            a = r["candidates"][0]["layerList"][0]["places"][0]["array"]
+            self.assertEqual((a[0], a[1], a[3]), (x, y, cdeg), corner)
+        # approach (view dx +20, dy -20) in each frame
+        for corner, (dx, dy) in {"front-left": (20, -20), "front-right": (-20, -20), "back-right": (-20, 20),
+                                 "back-left": (20, 20)}.items():
+            self.assertEqual(generator.vec_to_pallet(corner, 20, -20), (dx, dy), corner)
+
+    def test_label_out(self):
+        r = self.gen(case={"length": 400, "width": 300, "labelFace": "length-side"}, optimize={"goal": "label-out"})
+        self.assertIsNotNone(r["candidates"][0]["scores"]["labelOut"])
+        r = self.gen(case={"labelFace": "none"})
+        self.assertIsNone(r["candidates"][0]["scores"]["labelOut"])
+
+    def test_bad_inputs(self):
+        for bad in ({"case": {"length": "x"}}, {"case": {"length": 5000}}, {"stack": {"layers": 0}},
+                    {"robot": {"origin": "middle"}}, {"nope": 1}, {"pallet": {"preset": "xx"}},
+                    {"reference": {"frame": "pcs", "pcsSet": ""}}):
+            with self.assertRaises(ValueError, msg=bad):
+                generator.generate(bad)
+        with self.assertRaises(ValueError):
+            generator.generate({"case": {"length": 1300, "width": 900}})
+
+
+class LibraryTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
-        self.core = Core(os.path.join(self.dir.name, app.NAME), FakeBus(), log=lambda m: None)
-        self.path = self.core.settings.path
+        self.lib = Library(self.dir.name, log=lambda m: None)
+        r = generator.generate({})
+        self.inputs, self.cand = r["inputs"], r["candidates"][0]
 
     def tearDown(self):
-        self.core.stop()
         self.dir.cleanup()
 
-    def test_defaults_without_a_file(self):
-        self.assertEqual(self.core.config["setpoint"], 0.0)
+    def test_save_versions_activate_delete(self):
+        self.assertEqual(self.lib.save("case-a", "Case A", self.inputs, self.cand), "case-a/v1")
+        self.assertEqual(self.lib.save("case-a", "Case A", self.inputs, self.cand), "case-a/v2")
+        self.assertEqual(self.lib.activate("case-a"), "case-a/v2")
+        self.assertEqual(self.lib.activate("case-a/v1"), "case-a/v1")
+        with self.assertRaises(NotFound):
+            self.lib.activate("case-a/v9")
+        with self.assertRaises(NotFound):
+            self.lib.activate("nope")
+        with self.assertRaises(ValueError):
+            self.lib.delete("case-a", "v1")                                   # active
+        self.lib.delete("case-a", "v2")
+        self.assertEqual([v["version"] for v in self.lib.list()["patterns"][0]["versions"]], ["v1"])
+        self.assertEqual(self.lib.save("case-a", "Case A", self.inputs, self.cand), "case-a/v2")
 
-    def test_update_saves(self):
-        self.core.update_config({"setpoint": 2})
-        with open(self.path) as f:
-            self.assertEqual(json.load(f)["setpoint"], 2.0)
+    def test_table_and_reload_from_outside(self):
+        self.lib.save("case-a", "Case A", self.inputs, self.cand)
+        self.assertEqual(len(self.lib.table["case-a"]["v1"]), self.cand["layers"])
+        other = Library(self.dir.name, log=lambda m: None)                   # e.g. a backup written the files
+        other.save("case-b", "Case B", self.inputs, self.cand)
+        other.activate("case-b")
+        self.assertTrue(self.lib.reload_if_changed())
+        self.assertEqual(self.lib.active, "case-b/v1")
+        self.assertIn("case-b", self.lib.table)
+        self.assertFalse(self.lib.reload_if_changed())
 
-    def test_bad_values_are_refused(self):
-        for bad in ({"setpoint": "x"}, {"setpoint": True}, {"cycle_s": 0}, {"other": 1}):
-            with self.assertRaises(ConfigError):
-                self.core.update_config(bad)
+    def test_ids_and_csv(self):
+        for bad in ("Case", "1a", "a b", "a--b", "a-", "", "x" * 41):
+            with self.assertRaises(ValueError, msg=bad):
+                self.lib.save(bad, "n", self.inputs, self.cand)
+        self.assertEqual(slug("Case A on EUR!"), "case-a-on-eur")
+        self.lib.save("case-a", "Case A", self.inputs, self.cand)
+        csv = to_csv(self.lib.get("case-a", "v1")).splitlines()
+        self.assertEqual(csv[0], "n,layer,place,x,y,z,c,dx,dy,dz,slip_sheet,pick_group")
+        self.assertEqual(len(csv), 1 + self.cand["total"])
 
-    def test_file_replaced_from_outside_is_reloaded(self):
-        self.core.update_config({"setpoint": 1})
-        with open(self.path, "w") as f:
-            json.dump({"setpoint": 7.5, "note": "from a backup"}, f)
-        self.assertTrue(self.core.settings.reload_if_changed())
-        self.assertEqual(self.core.config["setpoint"], 7.5)
+    def test_resolver_serves_saved_versions(self):
+        self.lib.save("case-a", "Case A", self.inputs, self.cand)
+        p = Patterns(source=lambda: self.lib.table)
+        self.assertEqual(p.resolve([]).children, ["case-a"])
+        self.assertEqual(p.resolve(["case-a"]).children, ["v1"])
+        leaf = p.resolve(["case-a", "v1", "place", "3"])
+        self.assertIsInstance(leaf, Leaf)
+        self.assertEqual(leaf.value, self.cand["layerList"][0]["places"][2]["array"])
+        self.assertEqual(p.resolve(["case-a", "v1", "place-count"]).value, self.cand["total"])
+        self.assertIsInstance(p.resolve(["case-a", "v1", "layer"]), Branch)
+        for bad in (["nope"], ["case-a", "v2"], ["case-a", "v1", "place", "0"], ["case-a", "v1", "x"]):
+            with self.assertRaises(KeyError, msg=bad):
+                p.resolve(bad)
 
 
 class WebTest(unittest.TestCase):
@@ -71,33 +214,51 @@ class WebTest(unittest.TestCase):
         web.core.stop()
         cls.dir.cleanup()
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, raw=False):
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.base + path, data=data, method=method,
+        req = urllib.request.Request(self.base + BASE + "/api/v1" + path, data=data, method=method,
                                      headers={"Content-Type": "application/json"})
         try:
-            with self.opener.open(req, timeout=5) as r:
-                return r.status, json.loads(r.read() or b"null")
+            with self.opener.open(req, timeout=10) as r:
+                payload = r.read()
+                return r.status, payload if raw else json.loads(payload or b"null")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"null")
 
-    def test_page_and_framework_files_are_served(self):
-        for path in ("/", "/framework/ctrlx.js", "/framework/base.css", "/app.js"):
+    def test_pages_and_framework_files_are_served(self):
+        for path in ("/", "/patterns", "/framework/ctrlx.js", "/framework/base.css", "/app.js", "/style.css"):
             with self.opener.open(self.base + BASE + path, timeout=5) as r:
                 self.assertEqual(r.status, 200, path)
 
-    def test_config_round_trip(self):
-        self.assertEqual(self.call("PATCH", BASE + "/api/v1/config", {"setpoint": 3.5}), (200, web.core.config))
-        self.assertEqual(self.call("GET", BASE + "/api/v1/config")[1]["setpoint"], 3.5)
-        status, body = self.call("PATCH", BASE + "/api/v1/config", {"setpoint": "high"})
-        self.assertEqual(status, 400)
-        self.assertIn("setpoint", body["error"])
+    def test_generate_save_activate_export_import(self):
+        status, r = self.call("POST", "/generate", {"case": {"length": 400, "width": 300}})
+        self.assertEqual(status, 200)
+        self.assertEqual(web.core.config["lastInputs"]["case"]["length"], 400)
+        cand = r["candidates"][0]
+        status, s = self.call("POST", "/patterns/web-a", {"name": "Web A", "inputs": r["inputs"],
+                                                         "candidate": cand["id"], "activate": True})
+        self.assertEqual((status, s["saved"], s["active"]), (201, "web-a/v1", "web-a/v1"))
+        status, doc = self.call("GET", "/patterns/web-a/v1")
+        self.assertEqual(doc["candidate"]["id"], cand["id"])
+        self.assertEqual(self.call("GET", "/state")[1]["active"], "web-a/v1")
+        status, csv = self.call("GET", "/patterns/web-a/v1/export?format=csv", raw=True)
+        self.assertTrue(csv.startswith(b"n,layer,place"))
+        status, exported = self.call("GET", "/patterns/web-a/v1/export", raw=True)
+        status, imp = self.call("POST", "/import", json.loads(exported))
+        self.assertEqual((status, imp["saved"]), (201, "web-a/v2"))
+        self.assertEqual(self.call("DELETE", "/patterns/web-a/v1")[0], 400)  # active
+        self.assertEqual(self.call("POST", "/patterns/web-a/v2/activate")[1], {"active": "web-a/v2"})
+        self.assertEqual(self.call("DELETE", "/patterns/web-a/v1")[0], 204)
+        self.assertEqual(self.call("GET", "/patterns/web-a/v1")[0], 404)
 
-    def test_node_read_write(self):
-        self.assertEqual(self.call("GET", BASE + "/api/v1/node?path=demo/flag"), (200, {"path": "demo/flag", "value": False}))
-        self.assertEqual(self.call("PUT", BASE + "/api/v1/node?path=demo/flag", {"value": True})[1]["value"], True)
-        status, body = self.call("GET", BASE + "/api/v1/node?path=no/such")
-        self.assertEqual((status, body["code"]), (502, "DL_INVALID_ADDRESS"))
+    def test_errors(self):
+        status, body = self.call("POST", "/generate", {"case": {"length": "big"}})
+        self.assertEqual(status, 400)
+        self.assertIn("case.length", body["error"])
+        _, r = self.call("POST", "/generate", {})
+        self.assertEqual(self.call("POST", "/patterns/web-b", {"inputs": r["inputs"], "candidate": "nope"})[0], 400)
+        self.assertEqual(self.call("POST", "/patterns/Bad-Id", {"inputs": r["inputs"], "candidate": "x"})[0], 404)
+        self.assertEqual(self.call("POST", "/patterns/web-b/v1/activate")[0], 404)
 
 
 if __name__ == "__main__":

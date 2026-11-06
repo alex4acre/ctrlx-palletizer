@@ -22,27 +22,64 @@ from tests.framework.uidriver import Browser  # noqa: E402
 PORT = int(os.environ.get(app.ENV + "_PORT", app.PORT))
 URL = f"http://127.0.0.1:{PORT}/{app.NAME}/"
 
-b = Browser(screenshots=sys.argv[1] if len(sys.argv) > 1 else None)
+b = Browser(screenshots=sys.argv[1] if len(sys.argv) > 1 else None, width=1440, height=1000)
 try:
     b.open(URL + "?token=dev")
-    b.check(b.until("$('counter').textContent !== '-'"), "state is shown")
     b.check(b.until("$('conn').classList.contains('ok')"), "connection chip is green")
-    b.set_value("#setpoint", "12.5")
+    b.check(b.until("document.querySelectorAll('.cand').length >= 2"), "candidates are shown")
+    b.check(b.until("document.querySelectorAll('#layer-svg rect.case').length === 8"), "layer view: 8 cases on EUR")
+    b.check(b.text("#bound").startswith("Upper bound"), "upper bound shown")
+    b.shot("1-editor")
+    # a smaller case: the candidates follow the inputs
+    b.set_value("[data-path='case.length']", "300")
+    b.set_value("[data-path='case.width']", "200")
+    b.check(b.until("document.querySelectorAll('#layer-svg rect.case').length === 16"), "300 x 200: 16 per layer")
+    b.set_value("[data-path='case.labelFace']", "length-side")
+    b.check(b.until("document.querySelectorAll('#layer-svg line.labelside').length > 0"), "label sides drawn")
+    # second candidate, layer 2 shows the layer below
+    b.click("#cand-1")
+    b.check(b.until("$('cand-1').classList.contains('sel')"), "second candidate selected")
+    b.click("#cand-0")
+    b.click("#layer-next")
+    b.check(b.until("$('layer-label').textContent.startsWith('Layer 2')"), "layer stepper")
+    b.check(b.until("document.querySelectorAll('#layer-svg rect.below').length === 16"), "layer below drawn dashed")
+    # hover a case: details + approach arrow
+    b.js("document.querySelector('#layer-svg rect.case').dispatchEvent(new MouseEvent('mouseenter'))")
+    b.check(b.until("$('place-info').textContent.includes('X Y Z')"), "case details on hover")
+    b.check(b.until("document.querySelectorAll('#layer-svg .appr').length === 1"), "approach arrow on hover")
+    b.shot("2-layer2-hover")
+    # playback: step through the first cases
+    b.click("#play-reset")
+    for _ in range(5):
+        b.click("#play-step")
+    b.check(b.until("$('play-pos').textContent === 'case 5 of ' + document.querySelector('#cand-0 .big').textContent.match(/(\\d+) total/)[1]"),
+            "playback steps")
+    b.check(b.until("document.querySelectorAll('#layer-svg rect.case.done').length === 4 && "
+                    "document.querySelectorAll('#layer-svg rect.case.cur').length === 1"), "placed / next shown")
+    b.shot("3-playback")
+    # save and activate
+    b.set_value("#save-name", "Case A on EUR")
+    b.check(b.js("return $('save-id').value") == "case-a-on-eur", "id follows the name")
+    b.click("#save-activate")
+    b.check(b.until("$('active-chip').textContent === 'Active: case-a-on-eur/v1'"), "saved and active")
+    b.check(b.until("$('dl-paths').textContent.includes('palletizer/patterns/case-a-on-eur/v1/')"), "Data Layer paths")
+    b.check(b.until("$('dl-state').textContent.includes('active')"), "published and active")
+    b.shot("4-saved")
     b.click("#save")
-    b.check(b.until("$('banner').textContent === 'Saved'"), "setpoint saved")
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(URL + "api/v1/config", timeout=5) as r:
-        b.check(json.loads(r.read())["setpoint"] == 12.5, "the backend has the new setpoint")
-    b.set_value("#path", "demo/flag")
-    b.click("#read")
-    b.check(b.until("$('result').textContent.trim() === 'false'"), "Data Layer read")
-    b.set_value("#value", "true")
-    b.click("#write")
-    b.check(b.until("$('result').textContent.trim() === 'true'"), "Data Layer write")
-    b.set_value("#path", "no/such/node")
-    b.click("#read")
-    b.check(b.until("!$('banner').hidden && $('banner').textContent.includes('INVALID_ADDRESS')"),
-            "error shown in the banner")
-    b.shot("main")
+    b.check(b.until("$('saved-as').textContent.includes('case-a-on-eur/v2')"), "save again: version 2")
+    # patterns page
+    b.click("#tab-patterns")
+    b.check(b.until("document.querySelectorAll('#pattern-table tbody tr').length === 2"), "patterns page: 2 versions")
+    b.shot("5-patterns")
+    b.js("[...document.querySelectorAll('#pattern-table tbody tr')].find(r => r.textContent.includes('v2'))"
+         ".querySelector('[data-a=activate]').click()")
+    b.check(b.until("$('active-chip').textContent === 'Active: case-a-on-eur/v2'"), "activate v2")
+    b.js("document.querySelector('#pattern-table tbody tr [data-a=open]').click()")
+    b.check(b.until("!$('view-editor').hidden && $('cand-title').textContent.startsWith('case-a-on-eur/v2')"),
+            "open a saved version in the editor")
+    # an input error is shown, not swallowed
+    b.set_value("[data-path='case.length']", "9000")
+    b.check(b.until("!$('banner').hidden && $('banner').textContent.includes('case.length')"), "input error shown")
 finally:
     b.close()
 sys.exit(b.finish())

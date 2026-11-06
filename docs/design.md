@@ -8,6 +8,21 @@ index.
 Status: **for review**. No code yet. This file moves to `palletizer/docs/design.md` when the app is
 created with `ctrlx-baseline/tools/new_app.py`.
 
+
+> **Built 2026-11-05 (0.2.0, UI first):** the UI, the pattern library and the Data Layer nodes run on a *simple*
+> generator (`app/generator.py`: block and two-block patterns, layer B choice, place order, approach, scores).
+> Differences from the text below, decided while building:
+> - The robot always stands at the pallet's **front**. `robot.faces` (`length`/`width`) says which pallet side
+>   that is; `robot.side` is gone. The cycle estimate uses `robot.pickDistance` (from the front edge) instead
+>   of a pick point.
+> - The pallet frame is right-handed with Z up, so **the origin corner fixes the X direction**: front-left X to
+>   the right, front-right X away from the robot, back-right X to the left, back-left X towards the robot.
+> - Overhang is per pallet direction: `fit.overhangLength`, `fit.overhangWidth`.
+> - Slip sheets: `none`, `bottom`, or `every` n layers starting at the bottom.
+> - One sidebar entry with **Editor** and **Patterns** tabs (`/palletizer/patterns` opens the second tab).
+> - The reference frame inputs are stored with the pattern but not applied yet: positions are in the pallet frame.
+> - Upper bound: the area bound only; the Barnes bound comes with the optimizer.
+
 ---
 
 ## 1. Scope

@@ -2,8 +2,8 @@
 
 """Palletizer: Pallet patterns with optimized place positions on the Data Layer
 
-In the snap: UI at https://<ctrlx>/palletizer, configuration in the app data of the active
-configuration (palletizer/config.json), Data Layer nodes under palletizer/...
+In the snap: UI at https://<ctrlx>/palletizer, patterns in the app data of the active
+configuration (palletizer/patterns, active.json, config.json), Data Layer nodes under palletizer/...
 
 Development with a simulated ctrlX:  PALLETIZER_FAKE=1 python3 -m app.main
                                      -> http://127.0.0.1:12635/palletizer/?token=dev
@@ -44,7 +44,7 @@ def main():
     web.core = core
     web.RequestHandler.www_dir = rt.bundled("www")
     rt.serve(web.RequestHandler)
-    rt.every(5, core.settings.reload_if_changed)
+    rt.every(5, core.reload_if_changed)
     rt.run()
 
 

@@ -10,41 +10,230 @@
 <body>
   <header>
     <h1>Palletizer</h1>
+    <nav class="tabs">
+      <button id="tab-editor" class="tab active" data-view="editor">Editor</button>
+      <button id="tab-patterns" class="tab" data-view="patterns">Patterns</button>
+    </nav>
+    <span id="active-chip" class="chip" title="Active pattern (palletizer/active/pattern)">No active pattern</span>
     <span id="conn" class="chip">...</span>
   </header>
   <div id="banner" class="banner" hidden></div>
 
-  <main>
-    <section class="card">
-      <h2>State</h2>
-      <dl class="grid">
-        <dt>Counter</dt><dd id="counter">-</dd>
-        <dt>Uptime</dt><dd id="uptime">-</dd>
-      </dl>
-    </section>
+  <!-- ===================== Editor ===================== -->
+  <main id="view-editor" class="editor">
+    <aside class="card setup">
+      <form id="setup" autocomplete="off" onsubmit="return false">
+        <fieldset>
+          <legend>Pallet</legend>
+          <label class="wide">Type
+            <select data-path="pallet.preset" id="preset"></select>
+          </label>
+          <label>Length <span class="u">mm</span><input type="number" data-path="pallet.length" id="pallet-length" min="100" step="1"></label>
+          <label>Width <span class="u">mm</span><input type="number" data-path="pallet.width" id="pallet-width" min="100" step="1"></label>
+          <label>Max load height <span class="u">mm</span><input type="number" data-path="pallet.maxLoadHeight" min="10" step="1"></label>
+          <label>Max load weight <span class="u">kg</span><input type="number" data-path="pallet.maxLoadWeight" min="0.1" step="any"></label>
+        </fieldset>
 
-    <section class="card">
-      <h2>Setpoint</h2>
-      <p class="hint">Also writable as the Data Layer node <code>palletizer/setpoint</code>.</p>
-      <div class="row">
-        <input id="setpoint" type="number" step="any">
-        <button id="save" class="primary">Save</button>
-      </div>
-    </section>
+        <fieldset>
+          <legend>Case</legend>
+          <label>Length <span class="u">mm</span><input type="number" data-path="case.length" id="case-length" min="5" step="1"></label>
+          <label>Width <span class="u">mm</span><input type="number" data-path="case.width" min="5" step="1"></label>
+          <label>Height <span class="u">mm</span><input type="number" data-path="case.height" min="5" step="1"></label>
+          <label>Weight <span class="u">kg</span><input type="number" data-path="case.weight" min="0" step="any"></label>
+          <label class="wide">Label
+            <select data-path="case.labelFace">
+              <option value="none">No label</option>
+              <option value="length-side">On the long side</option>
+              <option value="width-side">On the short side</option>
+            </select>
+          </label>
+        </fieldset>
 
-    <section class="card">
-      <h2>Data Layer node</h2>
-      <div class="row">
-        <input id="path" type="text" placeholder="e.g. framework/metrics/system/cpu-utilisation-percent">
-        <button id="read">Read</button>
+        <fieldset>
+          <legend>Fit</legend>
+          <label title="Allowed overhang past each end of the pallet length; negative = margin inside the edge">Overhang, length <span class="u">mm</span><input type="number" data-path="fit.overhangLength" step="1"></label>
+          <label title="Allowed overhang past each side of the pallet width; negative = margin inside the edge">Overhang, width <span class="u">mm</span><input type="number" data-path="fit.overhangWidth" step="1"></label>
+          <label>Gap between cases <span class="u">mm</span><input type="number" data-path="fit.gap" min="0" step="any"></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Stack</legend>
+          <label>Layers<input type="number" data-path="stack.layers" id="layers" min="1" step="1"></label>
+          <label class="check"><input type="checkbox" id="layers-max"> As many as fit</label>
+          <label class="wide" title="How the second layer type is made from the first, for interlocking">Layer B
+            <select data-path="stack.layerB">
+              <option value="auto">Best interlock (auto)</option>
+              <option value="none">Same as layer A</option>
+              <option value="rotate180">Turned 180°</option>
+              <option value="mirror-x">Mirrored left-right</option>
+              <option value="mirror-y">Mirrored front-back</option>
+            </select>
+          </label>
+          <label class="wide">Slip sheets
+            <select data-path="stack.slipSheet.where" id="slip-where">
+              <option value="none">None</option>
+              <option value="bottom">On the pallet only</option>
+              <option value="every">Every n layers</option>
+            </select>
+          </label>
+          <label class="slip-opt">Every n layers<input type="number" data-path="stack.slipSheet.every" min="1" step="1"></label>
+          <label class="slip-opt">Thickness <span class="u">mm</span><input type="number" data-path="stack.slipSheet.thickness" min="0" step="any"></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Robot and frame</legend>
+          <label class="wide">Robot faces the pallet's
+            <select data-path="robot.faces">
+              <option value="length">Long side</option>
+              <option value="width">Short side</option>
+            </select>
+          </label>
+          <label class="wide" title="Origin of the pallet frame, as seen from the robot. Z up, right-handed: the corner also fixes the X direction">Origin corner
+            <select data-path="robot.origin" id="origin">
+              <option value="front-left">Front left</option>
+              <option value="front-right">Front right</option>
+              <option value="back-right">Back right</option>
+              <option value="back-left">Back left</option>
+            </select>
+          </label>
+          <label title="Distance from the pallet's front edge to the pick point, for the cycle estimate">Pick distance <span class="u">mm</span><input type="number" data-path="robot.pickDistance" min="0" step="1"></label>
+          <label title="Sideways part of the approach offset">Approach, side <span class="u">mm</span><input type="number" data-path="approach.lateral" min="0" step="1"></label>
+          <label title="Height of the approach point above the place">Approach, up <span class="u">mm</span><input type="number" data-path="approach.up" min="0" step="1"></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Reference frame</legend>
+          <label>Input frame
+            <select data-path="reference.frame" id="ref-frame">
+              <option value="pallet">Pallet</option>
+              <option value="mcs">MCS</option>
+              <option value="pcs">PCS set</option>
+            </select>
+          </label>
+          <label class="ref-pcs">PCS set<input type="text" data-path="reference.pcsSet" placeholder="e.g. Pallet1"></label>
+          <div class="offset ref-off">
+            <span class="hint">Pallet origin in that frame</span>
+            <label>X<input type="number" data-path="reference.offset.x" step="any"></label>
+            <label>Y<input type="number" data-path="reference.offset.y" step="any"></label>
+            <label>Z<input type="number" data-path="reference.offset.z" step="any"></label>
+            <label>A<input type="number" data-path="reference.offset.a" step="any"></label>
+            <label>B<input type="number" data-path="reference.offset.b" step="any"></label>
+            <label>C<input type="number" data-path="reference.offset.c" step="any"></label>
+          </div>
+          <label>Output frame
+            <select data-path="reference.output.frame" id="out-frame">
+              <option value="same">Same as input</option>
+              <option value="pallet">Pallet</option>
+              <option value="mcs">MCS</option>
+              <option value="pcs">PCS set</option>
+            </select>
+          </label>
+          <label class="out-pcs">Output PCS set<input type="text" data-path="reference.output.pcsSet" placeholder="e.g. Cell"></label>
+          <p class="hint note">Stored with the pattern. Frame conversion comes in a later version: this version publishes pallet-frame positions.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Goal</legend>
+          <div class="goals">
+            <label class="check"><input type="radio" name="goal" value="count" data-path="optimize.goal"> Most cases</label>
+            <label class="check"><input type="radio" name="goal" value="stability" data-path="optimize.goal"> Stability</label>
+            <label class="check"><input type="radio" name="goal" value="label-out" data-path="optimize.goal"> Labels out</label>
+            <label class="check"><input type="radio" name="goal" value="cycle-time" data-path="optimize.goal"> Cycle time</label>
+          </div>
+          <label title="A case resting on less than this share of its base is flagged">Minimum support <span class="u">%</span><input type="number" data-path="optimize.minSupport" min="0" max="100" step="1"></label>
+        </fieldset>
+        <button id="generate" class="primary block" type="button">Generate</button>
+      </form>
+    </aside>
+
+    <section class="work">
+      <div class="card">
+        <div class="card-head">
+          <h2>Candidates</h2>
+          <span id="bound" class="hint"></span>
+        </div>
+        <div id="candidates" class="candidates"><p class="hint">Set up the pallet and the case, then Generate.</p></div>
       </div>
-      <div class="row">
-        <input id="value" type="text" placeholder="value as JSON, e.g. true, 1.5, &quot;text&quot;, [1,2]">
-        <button id="write">Write</button>
+
+      <div class="card" id="layer-card" hidden>
+        <div class="card-head">
+          <h2 id="cand-title">Layer view</h2>
+          <div class="stepper">
+            <button id="layer-prev" title="Layer below">◀</button>
+            <span id="layer-label">Layer 1 / 1</span>
+            <button id="layer-next" title="Layer above">▶</button>
+          </div>
+        </div>
+        <div class="layer-body">
+          <div class="drawing"><svg id="layer-svg" role="img" aria-label="Layer view"></svg></div>
+          <div class="side">
+            <div id="cand-warnings"></div>
+            <dl class="grid" id="cand-facts"></dl>
+            <h3>Case</h3>
+            <dl class="grid" id="place-info"><dt class="hint">Point at a case</dt><dd></dd></dl>
+          </div>
+        </div>
+        <div class="playbar">
+          <button id="play-reset" title="Back to the start">⏮</button>
+          <button id="play" class="primary" title="Play the place order">▶ Play order</button>
+          <button id="play-step" title="Next case">⏭</button>
+          <select id="play-speed" title="Speed">
+            <option value="1000">0.5×</option>
+            <option value="500" selected>1×</option>
+            <option value="200">2.5×</option>
+            <option value="80">6×</option>
+          </select>
+          <span id="play-pos" class="hint"></span>
+          <span class="legend"><i class="lg done"></i>placed <i class="lg cur"></i>next <i class="lg below"></i>layer below</span>
+        </div>
       </div>
-      <pre id="result"></pre>
+
+      <div class="card" id="save-card" hidden>
+        <div class="card-head"><h2>Save</h2><span id="saved-as" class="hint"></span></div>
+        <div class="row save-row">
+          <label>Name<input type="text" id="save-name" placeholder="e.g. Case A on EUR"></label>
+          <label>Id<input type="text" id="save-id" placeholder="case-a-eur" pattern="[a-z][a-z0-9-]*"></label>
+          <button id="save">Save as new version</button>
+          <button id="save-activate" class="primary">Save and activate</button>
+        </div>
+        <p class="hint">A saved version never changes: saving again makes the next version.</p>
+      </div>
+
+      <div class="card" id="dl-card" hidden>
+        <div class="card-head"><h2>Data Layer</h2><span id="dl-state" class="hint"></span></div>
+        <table class="paths" id="dl-paths"></table>
+        <details>
+          <summary>Place array (format 1): 14 × LREAL</summary>
+          <table class="arr">
+            <tr><th>Index</th><th>Field</th><th>Unit</th></tr>
+            <tr><td>0, 1, 2</td><td>x, y, z: centre of the case's top face</td><td>mm</td></tr>
+            <tr><td>3</td><td>c: rotation about Z</td><td>deg</td></tr>
+            <tr><td>4, 5, 6</td><td>approach offset dx, dy, dz (approach point = place + offset)</td><td>mm</td></tr>
+            <tr><td>7, 8, 9</td><td>layer, place in layer, running number (1-based)</td><td></td></tr>
+            <tr><td>10</td><td>slip sheet before this case (1 = put one down first)</td><td></td></tr>
+            <tr><td>11</td><td>pick group (0 = single pick)</td><td></td></tr>
+            <tr><td>12, 13</td><td>a, b of the output frame (0 for now)</td><td>deg</td></tr>
+          </table>
+        </details>
+      </div>
     </section>
   </main>
+
+  <!-- ===================== Patterns ===================== -->
+  <main id="view-patterns" class="patterns" hidden>
+    <section class="card">
+      <div class="card-head">
+        <h2>Saved patterns</h2>
+        <label class="button-like">Import JSON<input type="file" id="import-file" accept=".json,application/json" hidden></label>
+      </div>
+      <table id="pattern-table">
+        <thead><tr><th>Pattern</th><th>Version</th><th>Saved</th><th>Cases</th><th>Pallet / case</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p id="no-patterns" class="hint" hidden>No saved patterns yet. Make one in the Editor.</p>
+    </section>
+  </main>
+
   <script src="framework/ctrlx.js"></script>
   <script src="app.js"></script>
 </body>

@@ -15,29 +15,15 @@ This lives in the app until it has proved itself; then it is a candidate for the
 section 11).
 """
 
-from dataclasses import dataclass
-
 from comm.datalayer import NodeClass
 from ctrlxdatalayer.metadata_utils import AllowedOperation, MetadataBuilder
 from ctrlxdatalayer.provider_node import NodeCallback, ProviderNode, ProviderNodeCallbacks
 from ctrlxdatalayer.variant import Result, Variant
 
 from app.framework.provider import TYPES, fill, metadata
+from app.tree import Branch, Leaf  # noqa: F401  (resolve() returns these; re-exported for callers)
 
 INVALID_ADDRESS = getattr(Result, "INVALID_ADDRESS", Result.FAILED)
-
-
-@dataclass
-class Branch:
-    children: list
-    description: str = ""
-
-
-@dataclass
-class Leaf:
-    type_name: str
-    description: str
-    value: object
 
 
 def folder_metadata(description: str) -> Variant:
