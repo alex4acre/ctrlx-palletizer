@@ -55,7 +55,7 @@ class Core:
                 "uptime_s": round(time.time() - self.started, 1)}
 
     def generate(self, inputs: dict) -> dict:
-        result = generator.generate(inputs)
+        result = generator.generate(inputs, compact=True)
         try:
             self.update_config({"lastInputs": result["inputs"]})
         except Exception as e:                     # remembering the inputs is a convenience only

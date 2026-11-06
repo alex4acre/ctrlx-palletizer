@@ -55,6 +55,21 @@ try:
     b.shot("1c-spinner")
     b.check(b.until("$('busy').hidden && !$('generate').disabled", 8), "spinner gone when the answer is in")
     b.js("window.fetch = window._fetch;")
+    # small cases (the 100 x 100 that hung 0.2.1) come back quickly
+    b.set_value("[data-path='case.length']", "100")
+    b.set_value("[data-path='case.width']", "100")
+    b.click("#generate")
+    b.check(b.until("document.querySelectorAll('#layer-svg rect.case').length === 96 && $('busy').hidden", 10),
+            "100 x 100: 96 per layer")
+    b.set_value("[data-path='case.length']", "30")
+    b.set_value("[data-path='case.width']", "20")
+    b.click("#generate")
+    b.check(b.until("!$('banner').hidden && $('banner').textContent.includes('at most 600')", 10), "tiny case refused")
+    b.set_value("[data-path='case.length']", "300")
+    b.set_value("[data-path='case.width']", "200")
+    b.click("#generate")
+    b.check(b.until("document.querySelectorAll('#layer-svg rect.case').length === 16 && $('busy').hidden", 10),
+            "back to 300 x 200")
     # second candidate, layer 2 shows the layer below
     b.click("#cand-1")
     b.check(b.until("$('cand-1').classList.contains('sel')"), "second candidate selected")

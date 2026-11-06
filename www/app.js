@@ -117,7 +117,7 @@ async function generate() {
     banner("");
     setStale(false);
     S.inputs = r.inputs;
-    S.candidates = r.candidates;
+    S.candidates = r.candidates.map(expand);
     $("bound").textContent = `Upper bound (area): ${r.bound} per layer`;
     showCandidate(r.candidates[0], null);                // new inputs: show the best one
     renderCandidates();
@@ -126,6 +126,23 @@ async function generate() {
   } finally {
     $("generate").disabled = false;
   }
+}
+
+// A compact candidate from /generate (layer types A/B once + the layers' heights) -> the full form with every place of
+// every layer, as a saved version has it (app/generator.py compact_candidate()).
+function expand(c) {
+  if (c.layerList) return c;
+  let n = 0;
+  c.layerList = c.layerMeta.map((L) => ({
+    ...L,
+    places: c.layerTypes[L.type].map((t) => {
+      n += 1;
+      return { n, p: t.p, rect: t.rect, rot: t.rot, approach: t.approach, blocked: t.blocked,
+        array: [t.xy[0], t.xy[1], L.zTop, t.xy[2], t.xy[3], t.xy[4], t.approach[2], L.index, t.p, n,
+          L.slipSheet && t.p === 1 ? 1 : 0, 0, 0, 0] };
+    }),
+  }));
+  return c;
 }
 
 function fmt(v, digits = 0, unit = "") {

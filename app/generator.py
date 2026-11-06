@@ -42,6 +42,8 @@ DEFAULTS = {
                   "output": {"frame": "same", "pcsSet": ""}},
 }
 TOP = 5            # candidates returned
+SCORED = 16        # layouts (most cases first) that get scored
+MAX_PER_LAYER = 600   # more would tie up the controller: refused with a message
 EPS = 0.5          # mm: edges closer than this touch
 
 
@@ -212,17 +214,67 @@ def transform_layer(boxes, how, F, D):
     return out
 
 
+class _Index:
+    """A grid of boxes for neighbour lookups, so checks look at nearby cases only (not at every case)."""
+
+    def __init__(self, cell):
+        self.cell, self.cells = max(float(cell), 1.0), {}
+
+    def _span(self, x0, y0, x1, y1):
+        c = self.cell
+        return range(math.floor(x0 / c), math.floor(x1 / c) + 1), range(math.floor(y0 / c), math.floor(y1 / c) + 1)
+
+    def add(self, b):
+        xs, ys = self._span(b.x0, b.y0, b.x1, b.y1)
+        for i in xs:
+            for j in ys:
+                self.cells.setdefault((i, j), []).append(b)
+
+    def near(self, x0, y0, x1, y1):
+        found = {}
+        xs, ys = self._span(x0, y0, x1, y1)
+        for i in xs:
+            for j in ys:
+                for b in self.cells.get((i, j), ()):
+                    found[id(b)] = b
+        return found.values()
+
+
+def _cell(boxes):
+    return max((max(b.w, b.h) for b in boxes), default=100.0)
+
+
+def _metrics(boxes, parts):
+    values, lowest = [], 100.0
+    for b, ps in zip(boxes, parts):
+        area = b.w * b.h
+        sup = min(1.0, sum(ps) / area)
+        touching = sum(1 for p in ps if p > 0.1 * area)
+        values.append(sup * (1.0 if touching >= 2 else 0.6))
+        lowest = min(lowest, sup * 100)
+    return round(100 * sum(values) / len(values), 1), round(lowest, 1)
+
+
+def support_both(a, b):
+    """((stability %, lowest support %) of b resting on a, the same for a resting on b): the overlaps between two
+    layers are found once (neighbours only) and used both ways."""
+    index = _Index(_cell(a))
+    pos = {id(box): k for k, box in enumerate(a)}
+    for box in a:
+        index.add(box)
+    parts_a, parts_b = [[] for _ in a], [[] for _ in b]
+    for j, u in enumerate(b):
+        for lo in index.near(u.x0, u.y0, u.x1, u.y1):
+            ov = u.overlap(lo)
+            if ov > 0:
+                parts_b[j].append(ov)
+                parts_a[pos[id(lo)]].append(ov)
+    return _metrics(b, parts_b), _metrics(a, parts_a)
+
+
 def support(upper, lower):
     """(stability % , lowest support %): how the upper layer rests on the lower one."""
-    values, lowest = [], 100.0
-    for u in upper:
-        area = u.w * u.h
-        parts = [u.overlap(lo) for lo in lower]
-        s = min(1.0, sum(parts) / area)
-        touching = sum(1 for p in parts if p > 0.1 * area)
-        values.append(s * (1.0 if touching >= 2 else 0.6))
-        lowest = min(lowest, s * 100)
-    return round(100 * sum(values) / len(values), 1), round(lowest, 1)
+    return support_both(lower, upper)[0]
 
 
 def label_out(boxes, face):
@@ -260,15 +312,20 @@ def order_layer(boxes, lateral, g):
     """[(box, dx, dy, blocked)]: far cases first (the robot is in front, y < 0), left to right; the approach comes
     from the front and from the side away from placed neighbours, so each case slides into its place."""
     todo = sorted(boxes, key=lambda b: (-round(b.y1, 0), b.x0))
-    placed, out = [], []
+    index, out = _Index(_cell(boxes)), []
+    m = g + lateral + EPS + 2
     for b in todo:
-        left = any(_touch_left(b, o, g) for o in placed)
-        right = any(_touch_right(b, o, g) for o in placed)
+        near = list(index.near(b.x0 - m, b.y0 - m, b.x1 + m, b.y1 + m))
+        left = any(_touch_left(b, o, g) for o in near)
+        right = any(_touch_right(b, o, g) for o in near)
         dx = 0.0 if left and right else (-lateral if right and not left else lateral)
         dy = -lateral
-        blocked = any(b.moved(dx * t, dy * t).overlap(o) > 1.0 for t in (1.0, 0.75, 0.5, 0.25, 0.1) for o in placed)
+        # only cases inside the area the approach sweeps over can be in the way
+        sweep = Box(min(b.x0, b.x0 + dx), min(b.y0, b.y0 + dy), b.w + abs(dx), b.h + abs(dy), b.rot)
+        risky = [o for o in near if sweep.overlap(o) > 1.0]
+        blocked = any(b.moved(dx * t, dy * t).overlap(o) > 1.0 for t in (1.0, 0.75, 0.5, 0.25, 0.1) for o in risky)
         out.append((b, dx, dy, blocked))
-        placed.append(b)
+        index.add(b)
     return out
 
 
@@ -313,8 +370,16 @@ def _slip_below(ss, layer):
     return False
 
 
-def generate(inputs: dict) -> dict:
-    """{"inputs": normalized inputs, "candidates": [best first], "bound": area bound per layer}."""
+def generate(inputs: dict, compact: bool = False) -> dict:
+    """{"inputs": normalized inputs, "candidates": [best first], "bound": area bound per layer}.
+
+    compact: each candidate carries its two layer types once ("layerTypes") and the layers' heights ("layers")
+    instead of every place of every layer ("layerList"); the UI expands it (www/app.js expand()). Saving always
+    uses the full form.
+
+    Two passes, so small cases (hundreds per layer) stay fast: every layout gets the cheap scores (count, layer B
+    and stability, labels, an estimated path); only the best few get the full place order with the clear-path check.
+    """
     i = normalize(inputs)
     p, c, f, r = i["pallet"], i["case"], i["fit"], i["robot"]
     if r["faces"] == "length":
@@ -326,43 +391,65 @@ def generate(inputs: dict) -> dict:
     if UF <= 0 or UD <= 0:
         raise ValueError("the margins leave no room on the pallet")
     bound = int(((UF + g) * (UD + g) + 1e-6) // ((c["length"] + g) * (c["width"] + g)))
-    cands = []
+    if bound > MAX_PER_LAYER:
+        raise ValueError(f"up to {bound} cases per layer: this app handles at most {MAX_PER_LAYER}. "
+                         f"Use a bigger case or a smaller pallet.")
+    unique, seen = [], set()
     for cid, (kind, name, boxes) in layouts(c, F, D, ohF, ohD, g).items():
-        cands.append(_candidate(i, cid, kind, name, boxes, F, D, ohF, ohD, g, bound))
-    if not cands:
+        key = tuple(sorted(b.key() for b in boxes))
+        if key in seen:                          # e.g. a square case: "turned" is the same layout
+            continue
+        seen.add(key)
+        unique.append((cid, kind, name, boxes))
+    unique.sort(key=lambda u: (-len(u[3]), u[0]))  # the layouts with the most cases go on to scoring
+    scored = [_score(i, cid, kind, name, boxes, F, D, g, bound) for cid, kind, name, boxes in unique[:SCORED]]
+    if not scored:
         raise ValueError("the case does not fit on the pallet")
     goal = i["optimize"]["goal"]
 
     def rank(cd):
         s = cd["scores"]
-        ok = (0 if cd["blocking"] else 1, 0 if cd["weak"] else 1)
+        ok = (0 if cd.get("blocking") else 1, 0 if cd["weak"] else 1)
         stab = s["stability"] if s["stability"] is not None else 100
         lab = s["labelOut"] if s["labelOut"] is not None else 0
         path = s["pathPerCase"]
-        keys = {"count": (ok, s["count"], stab, lab, -path),
+        return {"count": (ok, s["count"], stab, lab, -path),
                 "stability": (ok, stab, s["count"], lab, -path),
                 "label-out": (ok, lab, s["count"], stab, -path),
                 "cycle-time": (ok, -path, s["count"], stab, lab)}[goal]
-        return keys
-    cands.sort(key=rank, reverse=True)
-    seen, top = set(), []
-    for cd in cands:                                # drop layouts that look the same (same boxes)
-        if cd["signature"] in seen:
-            continue
-        seen.add(cd["signature"])
-        top.append(cd)
-        if len(top) == TOP:
-            break
+    scored.sort(key=rank, reverse=True)
+    full = [_build(i, sc, F, D, ohF, ohD, g, bound) for sc in scored[:TOP]]
+    full.sort(key=rank, reverse=True)
+    top = full[:TOP]
     for cd in top:
-        del cd["signature"]
         del cd["weak"]
+    if compact:
+        top = [compact_candidate(cd) for cd in top]
     return {"inputs": i, "candidates": top, "bound": bound}
 
 
-def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
-    c, s, ss, r, ap = i["case"], i["stack"], i["stack"]["slipSheet"], i["robot"], i["approach"]
+def compact_candidate(cd: dict) -> dict:
+    """The same candidate with each layer type once: places of type A and B (geometry, pallet x y c dx dy) and the
+    layers (type, heights, slip sheet)."""
+    out = {k: v for k, v in cd.items() if k != "layerList"}
+    types = {}
+    for layer in cd["layerList"]:
+        if layer["type"] not in types:
+            types[layer["type"]] = [{"p": p["p"], "rect": p["rect"], "rot": p["rot"], "approach": p["approach"],
+                                     "blocked": p["blocked"],
+                                     "xy": [p["array"][0], p["array"][1], p["array"][3], p["array"][4], p["array"][5]]}
+                                    for p in layer["places"]]
+    out["layerTypes"] = types
+    out["layerMeta"] = [{k: layer[k] for k in ("index", "type", "zBase", "zTop", "slipSheet")}
+                        for layer in cd["layerList"]]
+    return out
+
+
+def _score(i, cid, kind, name, boxes_a, F, D, g, bound):
+    """The cheap pass: layer count, layer B, stability, labels and an estimated path."""
+    c, s, r, ap = i["case"], i["stack"], i["robot"], i["approach"]
     n = len(boxes_a)
-    warnings, blocking = [], False
+    warnings = []
     by_height, by_weight = _layer_count(i, n)
     if s["layers"] == "max":
         layers = min(by_height, by_weight)
@@ -374,7 +461,6 @@ def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
             warnings.append(f"{layers} layers exceed the load height ({by_height} fit)")
         if layers > by_weight:
             warnings.append(f"{layers} layers exceed the load weight ({by_weight} fit)")
-    # layer B
     options = ["rotate180", "mirror-x", "mirror-y", "none"] if s["layerB"] == "auto" else [s["layerB"]]
     best = None
     for how in options:
@@ -382,8 +468,7 @@ def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
         if layers == 1:
             stab, low = None, None
         else:
-            s1, l1 = support(boxes_b, boxes_a)
-            s2, l2 = support(boxes_a, boxes_b)
+            (s1, l1), (s2, l2) = support_both(boxes_a, boxes_b)
             stab, low = min(s1, s2), min(l1, l2)
         score = stab if stab is not None else 0
         if best is None or score > best[0] + 0.05:
@@ -391,7 +476,23 @@ def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
     _, how_b, boxes_b, stab, low = best
     if low is not None and low < i["optimize"]["minSupport"]:
         warnings.append(f"a case rests on only {low:.0f} % of its base (minimum {i['optimize']['minSupport']:.0f} %)")
-    # layers, places
+    pick = (F / 2, -r["pickDistance"])
+    lat = ap["lateral"]
+    est = sum(2 * (math.hypot(b.x0 + b.w / 2 + lat - pick[0], b.y0 + b.h / 2 - lat - pick[1]) + ap["up"]
+                   + math.hypot(lat, lat)) for b in boxes_a) / n
+    scores = {"count": n, "area": round(100 * n * c["length"] * c["width"] / (F * D), 1), "stability": stab,
+              "minSupport": low, "labelOut": label_out(boxes_a, c["labelFace"]),
+              "pathPerCase": round(est / 1000, 3), "optimal": n >= bound}
+    return {"id": cid, "kind": kind, "name": name, "boxes_a": boxes_a, "boxes_b": boxes_b, "layerB": how_b,
+            "layers": layers, "warnings": warnings, "scores": scores,
+            "weak": low is not None and low < i["optimize"]["minSupport"]}
+
+
+def _build(i, sc, F, D, ohF, ohD, g, bound):
+    """The full pass for one scored layout: place order, approach, clear-path check, all places of all layers."""
+    c, ss, r, ap = i["case"], i["stack"]["slipSheet"], i["robot"], i["approach"]
+    boxes_a, boxes_b, how_b, layers = sc["boxes_a"], sc["boxes_b"], sc["layerB"], sc["layers"]
+    warnings = list(sc["warnings"])
     pick = (F / 2, -r["pickDistance"])
     corner = r["origin"]
     layer_list, flat, path, blocked_total = [], [], 0.0, 0
@@ -400,7 +501,6 @@ def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
     z = 0.0
     for L in range(1, layers + 1):
         typ = "A" if how_b == "none" or L % 2 == 1 else "B"
-        boxes = boxes_a if typ == "A" else boxes_b
         slip = _slip_below(ss, L)
         z += (ss["thickness"] if slip else 0.0)
         z_base, z_top = z, z + c["height"]
@@ -419,24 +519,18 @@ def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
             places.append(place)
             flat.append(place)
             blocked_total += 1 if blocked else 0
-            ax, ay = cx + dx, cy + dy
-            path += 2 * (math.hypot(ax - pick[0], ay - pick[1]) + ap["up"] + math.hypot(dx, dy))
+            path += 2 * (math.hypot(cx + dx - pick[0], cy + dy - pick[1]) + ap["up"] + math.hypot(dx, dy))
         layer_list.append({"index": L, "type": typ, "zBase": round(z_base, 3), "zTop": round(z_top, 3),
                            "slipSheet": slip, "places": places})
     if blocked_total:
         warnings.append(f"{blocked_total} approach path(s) cross a case already placed")
-        blocking = True
-    area = round(100 * n * c["length"] * c["width"] / (F * D), 1)
-    scores = {"count": n, "area": area, "stability": stab, "minSupport": low,
-              "labelOut": label_out(boxes_a, c["labelFace"]), "pathPerCase": round(path / len(flat) / 1000, 3),
-              "optimal": n >= bound}
-    signature = (tuple(sorted(b.key() for b in boxes_a)), how_b)
-    return {"id": cid, "kind": kind, "name": name, "perLayer": n, "layers": layers, "total": len(flat),
-            "layerB": how_b, "scores": scores, "warnings": warnings, "blocking": blocking,
+    scores = dict(sc["scores"], pathPerCase=round(path / len(flat) / 1000, 3))
+    return {"id": sc["id"], "kind": sc["kind"], "name": sc["name"], "perLayer": len(boxes_a), "layers": layers,
+            "total": len(flat), "layerB": how_b, "scores": scores, "warnings": warnings,
+            "blocking": blocked_total > 0,
             "view": {"front": F, "depth": D, "overhangFront": ohF, "overhangDepth": ohD, "origin": corner,
                      "height": round(z, 3)},
-            "layerList": layer_list, "signature": signature,
-            "weak": low is not None and low < i["optimize"]["minSupport"]}
+            "layerList": layer_list, "weak": sc["weak"]}
 
 
 def place_table(candidate) -> list:

@@ -123,6 +123,32 @@ class GeneratorTest(unittest.TestCase):
         r = self.gen(case={"labelFace": "none"})
         self.assertIsNone(r["candidates"][0]["scores"]["labelOut"])
 
+    def test_small_cases_are_fast(self):
+        import time
+        for case, want in (((100, 100), 96), ((150, 100), 64)):
+            t = time.perf_counter()
+            r = self.gen(case={"length": case[0], "width": case[1]})
+            self.assertEqual(r["candidates"][0]["perLayer"], want)
+            self.assertLess(time.perf_counter() - t, 3.0, case)
+        with self.assertRaises(ValueError):
+            self.gen(case={"length": 30, "width": 20})                       # 1600 per layer: refused
+
+    def test_compact_form_expands_to_the_same_places(self):
+        parts = {"case": {"length": 300, "width": 200}, "stack": {"layers": 4, "slipSheet": {"where": "every",
+                                                                                              "every": 2}}}
+        full = generator.generate(parts)["candidates"]
+        comp = generator.generate(parts, compact=True)["candidates"]
+        for f, c in zip(full, comp):
+            self.assertNotIn("layerList", c)
+            n, arrays = 0, []
+            for L in c["layerMeta"]:                                      # what www/app.js expand() does
+                for t in c["layerTypes"][L["type"]]:
+                    n += 1
+                    arrays.append([t["xy"][0], t["xy"][1], L["zTop"], t["xy"][2], t["xy"][3], t["xy"][4],
+                                   t["approach"][2], float(L["index"]), float(t["p"]), float(n),
+                                   1.0 if L["slipSheet"] and t["p"] == 1 else 0.0, 0.0, 0.0, 0.0])
+            self.assertEqual(arrays, [p["array"] for L in f["layerList"] for p in L["places"]])
+
     def test_bad_inputs(self):
         for bad in ({"case": {"length": "x"}}, {"case": {"length": 5000}}, {"stack": {"layers": 0}},
                     {"robot": {"origin": "middle"}}, {"nope": 1}, {"pallet": {"preset": "xx"}},
