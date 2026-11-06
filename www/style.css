@@ -128,3 +128,28 @@ summary { cursor: pointer; color: var(--muted); }
 .stale-hint { color: var(--warn); margin: 6px 0 0; font-size: 12px; }
 .stale { opacity: 0.45; pointer-events: none; transition: opacity 0.15s; }
 button.primary.changed { box-shadow: 0 0 0 3px var(--warn-bg), 0 0 0 4px var(--warn); }
+
+/* --- hand-built layouts ----------------------------------------------------------------------- */
+.edit-bar { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; background: var(--card); }
+.edit-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.edit-row + .edit-row { margin-top: 8px; }
+.edit-row button { height: 30px; }
+.edit-row select { width: auto; }
+.edit-row .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
+label.inline { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+label.inline input { width: 64px; }
+.tray-label { font-size: 12px; color: var(--muted); }
+button.tray { height: 44px; display: flex; align-items: center; gap: 6px; cursor: grab; touch-action: none; padding: 2px 10px; }
+button.tray svg { width: 44px; height: 34px; }
+button.tray svg rect { fill: var(--card); stroke: var(--text); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.ed-status { margin-left: auto; }
+.ed-note { margin: 6px 0 0; font-size: 12px; min-height: 1em; }
+#layer-svg.editing { touch-action: none; user-select: none; }
+svg .case.sel { stroke: var(--accent); stroke-width: 3; }
+svg .case.bad { fill: var(--err-bg); stroke: var(--err); stroke-width: 2.5; }
+svg .case.derived { fill: var(--hover); cursor: default; }
+svg .case.ghost { fill: var(--accent); fill-opacity: 0.25; stroke: var(--accent); stroke-dasharray: 5 3; pointer-events: none; }
+svg .case.unordered { fill: none; stroke: var(--muted); stroke-dasharray: 4 3; }
+svg .guide { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; pointer-events: none; }
+svg .grab { cursor: grab; }
+.ed-done { margin-left: auto; min-width: 90px; }

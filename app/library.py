@@ -6,7 +6,7 @@
   <data>/patterns/<id>/v<n>.json   one saved version; never changed after saving
 
 A version file holds the name, the inputs, the chosen candidate with all its computed places, and when it was
-saved. The Data Layer serves the places from those files, so an app update with a better generator never changes a
+saved; a hand-built one also its layout (app/generator.py evaluate()). The Data Layer serves the places from those files, so an app update with a better generator never changes a
 saved version. Files replaced from outside (Manage app data, a loaded configuration or backup) are picked up by
 reload_if_changed().
 """
@@ -146,8 +146,8 @@ class Library:
 
     # --- writing -------------------------------------------------------------------------------------
 
-    def save(self, pid: str, name: str, inputs: dict, candidate: dict) -> str:
-        """Saves a new version of pattern pid; returns "<id>/v<n>"."""
+    def save(self, pid: str, name: str, inputs: dict, candidate: dict, layout: dict = None) -> str:
+        """Saves a new version of pattern pid; returns "<id>/v<n>". layout: the hand-built layout it came from."""
         check_id(pid)
         name = (name or pid).strip()[:80] or pid
         with self.lock:
@@ -156,6 +156,8 @@ class Library:
             ver = f"v{n}"
             doc = {"format": 1, "id": pid, "version": ver, "name": name,
                    "saved": time.strftime("%Y-%m-%dT%H:%M:%S"), "inputs": inputs, "candidate": candidate}
+            if layout is not None:
+                doc["layout"] = layout
             os.makedirs(os.path.join(self.dir, pid), exist_ok=True)
             atomic_write(self._path(pid, ver), json.dumps(doc, indent=1).encode())
             self.reload()

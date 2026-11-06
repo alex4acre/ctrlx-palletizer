@@ -154,6 +154,7 @@
         <div class="card-head">
           <h2>Candidates</h2>
           <span id="bound" class="hint"></span>
+          <button id="blank" title="Build a pattern by hand on an empty pallet">Blank layout</button>
         </div>
         <div id="candidates" class="candidates"><p class="hint">Set up the pallet and the case, then Generate.</p></div>
       </div>
@@ -161,11 +162,55 @@
       <div class="card" id="layer-card" hidden>
         <div class="card-head">
           <h2 id="cand-title">Layer view</h2>
+          <button id="edit-start" title="Change this pattern by hand: drag, turn, add and remove cases">Edit by hand</button>
           <div class="stepper">
             <button id="layer-prev" title="Layer below">◀</button>
             <span id="layer-label">Layer 1 / 1</span>
             <button id="layer-next" title="Layer above">▶</button>
           </div>
+        </div>
+        <div id="edit-bar" class="edit-bar" hidden>
+          <div class="edit-row">
+            <span class="tray-label">Drag onto the pallet:</span>
+            <button class="tray" id="tray-0" data-rot="0" title="Case with its length along the front"><svg></svg><span>Along</span></button>
+            <button class="tray" id="tray-90" data-rot="90" title="Case turned 90°"><svg></svg><span>Turned</span></button>
+            <span class="sep"></span>
+            <button id="ed-turn" title="Turn the selected case 90° (R)">Turn (R)</button>
+            <button id="ed-remove" title="Remove the selected case (Del)">Remove (Del)</button>
+            <span class="sep"></span>
+            <label class="inline">Snap
+              <select id="ed-snap">
+                <option value="edges+grid">Edges + grid</option>
+                <option value="grid">Grid</option>
+                <option value="edges">Edges</option>
+                <option value="off">Off</option>
+              </select>
+            </label>
+            <label class="inline" id="ed-step-l">Grid <input type="number" id="ed-step" min="1" max="500" step="1" value="10"> <span class="u">mm</span></label>
+            <span id="ed-status" class="hint ed-status"></span>
+          </div>
+          <div class="edit-row">
+            <label class="inline">This layer
+              <select id="ed-source">
+                <option value="own">Own layout</option>
+                <option value="copy">Copy of layer</option>
+                <option value="rotate180">Turned 180° from layer</option>
+                <option value="mirror-x">Mirrored left-right from layer</option>
+                <option value="mirror-y">Mirrored front-back from layer</option>
+              </select>
+            </label>
+            <select id="ed-of" title="The layer it comes from"></select>
+            <button id="ed-clear" title="Remove all cases of this layer">Clear layer</button>
+            <span class="sep"></span>
+            <button id="ed-add" title="Add a layer on top that continues the alternation">+ Layer</button>
+            <button id="ed-del" title="Remove this layer">− Layer</button>
+            <button id="ed-fill" title="Add layers until the load height or weight limit">Fill to limit</button>
+            <span class="sep"></span>
+            <button id="ed-order" title="Click the cases in the order they are placed">Set order</button>
+            <button id="ed-auto" title="Back to the automatic order (far side first)">Auto order</button>
+            <button id="ed-done" class="primary ed-done" title="Leave the editor; the layout stays shown and can be saved">Done</button>
+          </div>
+          <p id="ed-note" class="hint ed-note"></p>
         </div>
         <div class="layer-body">
           <div class="drawing"><svg id="layer-svg" role="img" aria-label="Layer view"></svg></div>

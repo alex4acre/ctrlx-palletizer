@@ -308,10 +308,14 @@ def _touch_right(b, o, g):
     return abs(b.x1 + g - o.x0) <= g + EPS + 1 and min(b.y1, o.y1) - max(b.y0, o.y0) > EPS
 
 
-def order_layer(boxes, lateral, g):
+def order_layer(boxes, lateral, g, first=None):
     """[(box, dx, dy, blocked)]: far cases first (the robot is in front, y < 0), left to right; the approach comes
-    from the front and from the side away from placed neighbours, so each case slides into its place."""
-    todo = sorted(boxes, key=lambda b: (-round(b.y1, 0), b.x0))
+    from the front and from the side away from placed neighbours, so each case slides into its place.
+    first: box indices placed first in that order (a hand-set order); the rest follow by the rule."""
+    first = list(first or [])
+    chosen = set(first)
+    rest = sorted((b for k, b in enumerate(boxes) if k not in chosen), key=lambda b: (-round(b.y1, 0), b.x0))
+    todo = [boxes[k] for k in first] + rest
     index, out = _Index(_cell(boxes)), []
     m = g + lateral + EPS + 2
     for b in todo:
@@ -370,6 +374,21 @@ def _slip_below(ss, layer):
     return False
 
 
+def _view(i):
+    """(F, D, ohF, ohD, gap, area bound per layer) in view coordinates."""
+    p, c, f, r = i["pallet"], i["case"], i["fit"], i["robot"]
+    if r["faces"] == "length":
+        F, D, ohF, ohD = p["length"], p["width"], f["overhangLength"], f["overhangWidth"]
+    else:
+        F, D, ohF, ohD = p["width"], p["length"], f["overhangWidth"], f["overhangLength"]
+    g = f["gap"]
+    UF, UD = F + 2 * ohF, D + 2 * ohD
+    if UF <= 0 or UD <= 0:
+        raise ValueError("the margins leave no room on the pallet")
+    bound = int(((UF + g) * (UD + g) + 1e-6) // ((c["length"] + g) * (c["width"] + g)))
+    return F, D, ohF, ohD, g, bound
+
+
 def generate(inputs: dict, compact: bool = False) -> dict:
     """{"inputs": normalized inputs, "candidates": [best first], "bound": area bound per layer}.
 
@@ -381,16 +400,8 @@ def generate(inputs: dict, compact: bool = False) -> dict:
     and stability, labels, an estimated path); only the best few get the full place order with the clear-path check.
     """
     i = normalize(inputs)
-    p, c, f, r = i["pallet"], i["case"], i["fit"], i["robot"]
-    if r["faces"] == "length":
-        F, D, ohF, ohD = p["length"], p["width"], f["overhangLength"], f["overhangWidth"]
-    else:
-        F, D, ohF, ohD = p["width"], p["length"], f["overhangWidth"], f["overhangLength"]
-    g = f["gap"]
-    UF, UD = F + 2 * ohF, D + 2 * ohD
-    if UF <= 0 or UD <= 0:
-        raise ValueError("the margins leave no room on the pallet")
-    bound = int(((UF + g) * (UD + g) + 1e-6) // ((c["length"] + g) * (c["width"] + g)))
+    c = i["case"]
+    F, D, ohF, ohD, g, bound = _view(i)
     if bound > MAX_PER_LAYER:
         raise ValueError(f"up to {bound} cases per layer: this app handles at most {MAX_PER_LAYER}. "
                          f"Use a bigger case or a smaller pallet.")
@@ -435,12 +446,13 @@ def compact_candidate(cd: dict) -> dict:
     types = {}
     for layer in cd["layerList"]:
         if layer["type"] not in types:
-            types[layer["type"]] = [{"p": p["p"], "rect": p["rect"], "rot": p["rot"], "approach": p["approach"],
+            types[layer["type"]] = [{"p": p["p"], "i": p.get("i"), "rect": p["rect"], "rot": p["rot"], "approach": p["approach"],
                                      "blocked": p["blocked"],
                                      "xy": [p["array"][0], p["array"][1], p["array"][3], p["array"][4], p["array"][5]]}
                                     for p in layer["places"]]
     out["layerTypes"] = types
-    out["layerMeta"] = [{k: layer[k] for k in ("index", "type", "zBase", "zTop", "slipSheet")}
+    out["layerMeta"] = [{k: layer[k] for k in ("index", "type", "zBase", "zTop", "slipSheet", "stability",
+                                               "minSupport") if k in layer}
                         for layer in cd["layerList"]]
     return out
 
@@ -490,47 +502,212 @@ def _score(i, cid, kind, name, boxes_a, F, D, g, bound):
 
 def _build(i, sc, F, D, ohF, ohD, g, bound):
     """The full pass for one scored layout: place order, approach, clear-path check, all places of all layers."""
-    c, ss, r, ap = i["case"], i["stack"]["slipSheet"], i["robot"], i["approach"]
+    ap = i["approach"]
     boxes_a, boxes_b, how_b, layers = sc["boxes_a"], sc["boxes_b"], sc["layerB"], sc["layers"]
-    warnings = list(sc["warnings"])
-    pick = (F / 2, -r["pickDistance"])
-    corner = r["origin"]
-    layer_list, flat, path, blocked_total = [], [], 0.0, 0
     orders = {"A": order_layer(boxes_a, ap["lateral"], g)}       # each layer type is ordered once
     orders["B"] = orders["A"] if how_b == "none" else order_layer(boxes_b, ap["lateral"], g)
+    types = ["A" if how_b == "none" or L % 2 == 1 else "B" for L in range(1, layers + 1)]
+    index_of = {"A": {id(b): k for k, b in enumerate(boxes_a)}, "B": {id(b): k for k, b in enumerate(boxes_b)}}
+    layer_list, total, path, blocked_total, height = _assemble(i, F, D, [(t, orders[t], index_of[t]) for t in types])
+    warnings = list(sc["warnings"])
+    if blocked_total:
+        warnings.append(f"{blocked_total} approach path(s) cross a case already placed")
+    scores = dict(sc["scores"], pathPerCase=round(path / max(total, 1) / 1000, 3))
+    return {"id": sc["id"], "kind": sc["kind"], "name": sc["name"], "perLayer": len(boxes_a), "layers": layers,
+            "total": total, "layerB": how_b, "scores": scores, "warnings": warnings,
+            "blocking": blocked_total > 0,
+            "view": {"front": F, "depth": D, "overhangFront": ohF, "overhangDepth": ohD, "origin": i["robot"]["origin"],
+                     "height": height},
+            "layerList": layer_list, "weak": sc["weak"]}
+
+
+def _assemble(i, F, D, layers):
+    """layers: [(type, ordered [(box, dx, dy, blocked)], {id(box): index in its layer})] from the bottom up ->
+    (layer list with every place, number of places, path in mm, blocked paths, stack height)."""
+    c, ss, r, ap = i["case"], i["stack"]["slipSheet"], i["robot"], i["approach"]
+    pick = (F / 2, -r["pickDistance"])
+    corner = r["origin"]
+    layer_list, num, path, blocked_total = [], 0, 0.0, 0
     z = 0.0
-    for L in range(1, layers + 1):
-        typ = "A" if how_b == "none" or L % 2 == 1 else "B"
+    for L, (typ, order, index_of) in enumerate(layers, start=1):
         slip = _slip_below(ss, L)
         z += (ss["thickness"] if slip else 0.0)
         z_base, z_top = z, z + c["height"]
         z = z_top
         places = []
-        for k, (b, dx, dy, blocked) in enumerate(orders[typ], start=1):
+        for k, (b, dx, dy, blocked) in enumerate(order, start=1):
             cx, cy = b.x0 + b.w / 2, b.y0 + b.h / 2
             X, Y = to_pallet(corner, F, D, cx, cy)
             DX, DY = vec_to_pallet(corner, dx, dy)
-            num = len(flat) + 1
+            num += 1
             arr = [round(X, 3), round(Y, 3), round(z_top, 3), rot_to_pallet(corner, b.rot), round(DX, 3),
                    round(DY, 3), ap["up"], float(L), float(k), float(num), 1.0 if slip and k == 1 else 0.0, 0.0,
                    0.0, 0.0]
-            place = {"n": num, "p": k, "rect": [round(b.x0, 2), round(b.y0, 2), b.w, b.h], "rot": b.rot,
-                     "approach": [dx, dy, ap["up"]], "blocked": blocked, "array": arr}
-            places.append(place)
-            flat.append(place)
+            places.append({"n": num, "p": k, "i": index_of[id(b)], "rect": [round(b.x0, 2), round(b.y0, 2), b.w, b.h],
+                           "rot": b.rot, "approach": [dx, dy, ap["up"]], "blocked": blocked, "array": arr})
             blocked_total += 1 if blocked else 0
             path += 2 * (math.hypot(cx + dx - pick[0], cy + dy - pick[1]) + ap["up"] + math.hypot(dx, dy))
         layer_list.append({"index": L, "type": typ, "zBase": round(z_base, 3), "zTop": round(z_top, 3),
                            "slipSheet": slip, "places": places})
+    return layer_list, num, path, blocked_total, round(z, 3)
+
+
+# --- hand-built layouts --------------------------------------------------------------------------------
+#
+# layout = {"layers": [layer, ...]} from the bottom up, in view coordinates; each layer is one of
+#   {"source": "own", "boxes": [[x0, y0, rot], ...], "order": [box index, ...] or null}
+#   {"source": "copy" | "rotate180" | "mirror-x" | "mirror-y", "of": <an earlier layer, 1-based>}
+# A copy keeps its source's place order; a turned or mirrored layer is ordered by the rule. "order" may name only
+# the first cases; the rest follow by the rule.
+
+SOURCES = ("own", "copy", "rotate180", "mirror-x", "mirror-y")
+MAX_LAYERS = 100
+
+
+def normalize_layout(layout) -> list:
+    if not isinstance(layout, dict) or not isinstance(layout.get("layers"), list):
+        raise ValueError('layout must be {"layers": [...]}')
+    layers = layout["layers"]
+    if not 1 <= len(layers) <= MAX_LAYERS:
+        raise ValueError(f"layout: 1 to {MAX_LAYERS} layers")
+    out = []
+    for n, L in enumerate(layers, start=1):
+        where = f"layout layer {n}: "
+        if not isinstance(L, dict) or L.get("source") not in SOURCES:
+            raise ValueError(where + "source must be one of: " + ", ".join(SOURCES))
+        if L["source"] != "own":
+            of = L.get("of")
+            if isinstance(of, bool) or not isinstance(of, int) or not 1 <= of < n:
+                raise ValueError(where + '"of" must be an earlier layer')
+            out.append({"source": L["source"], "of": of})
+            continue
+        boxes = L.get("boxes")
+        if not isinstance(boxes, list) or len(boxes) > MAX_PER_LAYER:
+            raise ValueError(where + f"boxes: a list of at most {MAX_PER_LAYER} cases")
+        clean = []
+        for b in boxes:
+            if (not isinstance(b, (list, tuple)) or len(b) != 3 or b[2] not in (0, 90)
+                    or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                               and -10000 <= v <= 10000 for v in b[:2])):
+                raise ValueError(where + "each case is [x0, y0, rot] with rot 0 or 90")
+            clean.append([round(float(b[0]), 2), round(float(b[1]), 2), int(b[2])])
+        order = L.get("order")
+        if order is not None:
+            if (not isinstance(order, list) or len(set(order)) != len(order)
+                    or not all(isinstance(k, int) and not isinstance(k, bool) and 0 <= k < len(clean) for k in order)):
+                raise ValueError(where + "order: distinct case indices")
+            order = order or None
+        out.append({"source": "own", "boxes": clean, "order": order})
+    return out
+
+
+def _check_layer(boxes, F, D, ohF, ohD):
+    """(indices of overlapping cases, indices of cases outside the allowed area)."""
+    over, outside = set(), []
+    index, pos = _Index(_cell(boxes)), {}
+    for k, b in enumerate(boxes):
+        if (b.x0 < -ohF - EPS or b.x1 > F + ohF + EPS or b.y0 < -ohD - EPS or b.y1 > D + ohD + EPS):
+            outside.append(k)
+        for o in index.near(b.x0, b.y0, b.x1, b.y1):
+            if b.overlap(o) > 1.0:
+                over.update((k, pos[id(o)]))
+        pos[id(b)] = k
+        index.add(b)
+    return sorted(over), outside
+
+
+def evaluate(inputs: dict, layout: dict, compact: bool = False) -> dict:
+    """A hand-built layout -> {"inputs", "layout", "candidate", "issues"}: the candidate has the same form as a
+    generated one (kind "manual"); issues: per layer {"overlap": [box index], "outside": [box index]}."""
+    i = normalize(inputs)
+    lay = normalize_layout(layout)
+    c, ap, opt, p = i["case"], i["approach"], i["optimize"], i["pallet"]
+    F, D, ohF, ohD, g, bound = _view(i)
+    resolved, orders = [], []          # per layer: boxes; (order, index map) shared by copies
+    for n, L in enumerate(lay, start=1):
+        if L["source"] == "own":
+            boxes = []
+            for x0, y0, rot in L["boxes"]:
+                w, h = _dims(c, rot)
+                boxes.append(Box(x0, y0, w, h, rot))
+            order = order_layer(boxes, ap["lateral"], g, L["order"])
+        elif L["source"] == "copy":
+            boxes = resolved[L["of"] - 1]
+            order = orders[L["of"] - 1][0]
+        else:
+            boxes = transform_layer(resolved[L["of"] - 1], L["source"], F, D)
+            order = order_layer(boxes, ap["lateral"], g)
+        resolved.append(boxes)
+        orders.append((order, {id(b): k for k, b in enumerate(boxes)}))
+    # types: layers with the same boxes (copies) share one type, named after the layer they come from
+    types = []
+    for n, L in enumerate(lay, start=1):
+        types.append(types[L["of"] - 1] if L["source"] == "copy" else f"L{n}")
+    layer_list, total, path, blocked_total, height = _assemble(
+        i, F, D, [(types[k], orders[k][0], orders[k][1]) for k in range(len(lay))])
+    warnings, issues = [], []
+    checked = {}
+    for n, boxes in enumerate(resolved, start=1):
+        key = id(boxes)
+        copy = key in checked                       # a copy: its source's warnings stand for it
+        if not copy:
+            checked[key] = _check_layer(boxes, F, D, ohF, ohD)
+        over, outside = checked[key]
+        issues.append({"overlap": over, "outside": outside})
+        if copy:
+            continue
+        also = " (and its copies)" if sum(1 for b in resolved if b is boxes) > 1 else ""
+        if not boxes:
+            warnings.append(f"layer {n}{also} is empty")
+        if over:
+            warnings.append(f"layer {n}{also}: {len(over)} cases overlap")
+        if outside:
+            warnings.append(f"layer {n}{also}: {len(outside)} case(s) outside the allowed area")
+    stab = low = None
+    for n in range(2, len(resolved) + 1):
+        upper, lower = resolved[n - 1], resolved[n - 2]
+        if not upper:
+            continue
+        if not lower:
+            s, lw = 0.0, 0.0
+        else:
+            s, lw = support(upper, lower)
+        layer_list[n - 1]["stability"], layer_list[n - 1]["minSupport"] = s, lw
+        stab = s if stab is None else min(stab, s)
+        low = lw if low is None else min(low, lw)
+        if lw < opt["minSupport"]:
+            warnings.append(f"layer {n}: a case rests on only {lw:.0f} % of its base (minimum {opt['minSupport']:.0f} %)")
+    if height > p["maxLoadHeight"] + 1e-6:
+        warnings.append(f"the stack is {height:.0f} mm high: more than the load height ({p['maxLoadHeight']:.0f} mm)")
+    if total * c["weight"] > p["maxLoadWeight"] + 1e-6:
+        warnings.append(f"{total * c['weight']:.0f} kg: more than the load weight ({p['maxLoadWeight']:.0f} kg)")
     if blocked_total:
         warnings.append(f"{blocked_total} approach path(s) cross a case already placed")
-    scores = dict(sc["scores"], pathPerCase=round(path / len(flat) / 1000, 3))
-    return {"id": sc["id"], "kind": sc["kind"], "name": sc["name"], "perLayer": len(boxes_a), "layers": layers,
-            "total": len(flat), "layerB": how_b, "scores": scores, "warnings": warnings,
-            "blocking": blocked_total > 0,
-            "view": {"front": F, "depth": D, "overhangFront": ohF, "overhangDepth": ohD, "origin": corner,
-                     "height": round(z, 3)},
-            "layerList": layer_list, "weak": sc["weak"]}
+    counts = [len(b) for b in resolved]
+    labels = [v for v in (label_out(b, c["labelFace"]) for b in resolved if b) if v is not None]
+    most = max(counts)
+    scores = {"count": most, "area": round(100 * most * c["length"] * c["width"] / (F * D), 1), "stability": stab,
+              "minSupport": low, "labelOut": min(labels) if labels else None,
+              "pathPerCase": round(path / max(total, 1) / 1000, 3), "optimal": most >= bound}
+    cand = {"id": "manual", "kind": "manual", "name": "Built by hand",
+            "perLayer": counts[0] if len(set(counts)) == 1 else None, "layers": len(lay), "total": total,
+            "layerB": "manual", "scores": scores, "warnings": warnings, "blocking": blocked_total > 0,
+            "view": {"front": F, "depth": D, "overhangFront": ohF, "overhangDepth": ohD, "origin": i["robot"]["origin"],
+                     "height": height},
+            "layerList": layer_list}
+    return {"inputs": i, "layout": {"layers": lay}, "candidate": compact_candidate(cand) if compact else cand,
+            "issues": issues, "bound": bound}
+
+
+def save_problems(result) -> list:
+    """Why a hand-built layout can't be saved ([] = it can)."""
+    out = []
+    for n, (L, iss) in enumerate(zip(result["candidate"]["layerList"], result["issues"]), start=1):
+        if not L["places"]:
+            out.append(f"layer {n} is empty")
+        if iss["overlap"]:
+            out.append(f"layer {n}: cases overlap")
+    return out
 
 
 def place_table(candidate) -> list:

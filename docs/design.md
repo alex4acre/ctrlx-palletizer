@@ -22,6 +22,17 @@ created with `ctrlx-baseline/tools/new_app.py`.
 > - One sidebar entry with **Editor** and **Patterns** tabs (`/palletizer/patterns` opens the second tab).
 > - The reference frame inputs are stored with the pattern but not applied yet: positions are in the pallet frame.
 > - Upper bound: the area bound only; the Barnes bound comes with the optimizer.
+>
+> **0.3.0 (2026-11-05): hand-built layouts.** "Edit by hand" on any candidate or saved version, or "Blank layout".
+> Cases are dragged from a tray (along / turned), moved, turned (R), removed (Del) and nudged (arrow keys); snapping
+> is selectable (edges + grid, grid, edges, off; grid step in mm), edges = pallet, overhang limit, neighbours (with
+> the gap) and the layer below. Every layer can be built on its own; a layer is `own`, a `copy` of an earlier one
+> (same cases and order), or `rotate180` / `mirror-x` / `mirror-y` of an earlier one (automatic order). The place
+> order is automatic and can be set by clicking (the clicked cases first, the rest by the rule; reset when a case is
+> added or removed). Each change is checked by `POST /evaluate` (`app/generator.py evaluate()`): places, approach,
+> clear path, stability of each layer on the one below, warnings. Saving (`POST /patterns/<id>` with `layout`)
+> evaluates again and refuses empty layers and overlapping cases; the version file keeps the `layout`, so it
+> reopens for editing and imports from JSON. Data Layer paths and the place array are unchanged.
 
 ---
 
@@ -41,7 +52,7 @@ created with `ctrlx-baseline/tools/new_app.py`.
 
 **Later** (designed for, not built)
 - 3D stack view (three.js, bundled).
-- Drag editing of cases.
+- ~~Drag editing of cases~~ (0.3.0).
 - Multi-pick and zoned grippers.
 - Mixed case sizes.
 - Robot reach and gripper overlays.

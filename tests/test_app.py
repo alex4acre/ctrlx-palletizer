@@ -159,6 +159,74 @@ class GeneratorTest(unittest.TestCase):
             generator.generate({"case": {"length": 1300, "width": 900}})
 
 
+def own_layer(layer, order=None):
+    return {"source": "own", "boxes": [[p["rect"][0], p["rect"][1], p["rot"]] for p in layer["places"]], "order": order}
+
+
+class LayoutTest(unittest.TestCase):
+    """Hand-built layouts (generator.evaluate)."""
+
+    def setUp(self):
+        self.gen = generator.generate({"case": {"length": 300, "width": 200}, "stack": {"layers": 4}})
+        self.best = self.gen["candidates"][0]
+
+    def test_a_generated_candidate_rebuilt_by_hand_gives_the_same_places(self):
+        c = self.best
+        lay = {"layers": [own_layer(c["layerList"][0]), {"source": c["layerB"], "of": 1}, {"source": "copy", "of": 1},
+                          {"source": "copy", "of": 2}]}
+        r = generator.evaluate(self.gen["inputs"], lay)
+        m = r["candidate"]
+        self.assertEqual(m["kind"], "manual")
+        self.assertEqual((m["total"], m["perLayer"], m["layers"]), (c["total"], c["perLayer"], 4))
+        self.assertEqual([p["array"] for L in m["layerList"] for p in L["places"]],
+                         [p["array"] for L in c["layerList"] for p in L["places"]])
+        self.assertEqual(m["scores"]["stability"], c["scores"]["stability"])
+        self.assertEqual([L["type"] for L in m["layerList"]], ["L1", "L2", "L1", "L2"])
+        self.assertEqual(r["issues"], [{"overlap": [], "outside": []}] * 4)
+        self.assertEqual(generator.save_problems(r), [])
+
+    def test_layers_may_differ_and_order_can_be_set(self):
+        L1 = own_layer(self.best["layerList"][0], order=[5, 2])
+        L2 = {"source": "own", "boxes": L1["boxes"][:3], "order": None}
+        m = generator.evaluate({}, {"layers": [L1, L2]})["candidate"]
+        self.assertIsNone(m["perLayer"])
+        self.assertEqual(m["total"], len(L1["boxes"]) + 3)
+        self.assertEqual([p["i"] for p in m["layerList"][0]["places"][:2]], [5, 2])
+        self.assertEqual([p["n"] for L in m["layerList"] for p in L["places"]], list(range(1, m["total"] + 1)))
+        self.assertIn("stability", m["layerList"][1])
+
+    def test_overlap_outside_empty_are_reported_and_block_saving(self):
+        r = generator.evaluate({}, {"layers": [{"source": "own", "boxes": [[0, 0, 0], [100, 50, 90], [1000, 0, 0]]},
+                                               {"source": "own", "boxes": []}]})
+        self.assertEqual(r["issues"][0], {"overlap": [0, 1], "outside": [2]})
+        text = " ".join(r["candidate"]["warnings"])
+        self.assertIn("overlap", text)
+        self.assertIn("outside", text)
+        self.assertIn("layer 2 is empty", text)
+        self.assertEqual(len(generator.save_problems(r)), 2)
+        with tempfile.TemporaryDirectory() as d:
+            core = Core(d, FakeBus(), log=lambda m: None)
+            with self.assertRaises(ValueError):
+                core.save_layout("bad", "Bad", {}, {"layers": [{"source": "own", "boxes": [[0, 0, 0], [10, 10, 0]]}]})
+            full = core.save_layout("ok", "OK", {}, {"layers": [{"source": "own", "boxes": [[0, 0, 0]]},
+                                                                {"source": "mirror-x", "of": 1}]})
+            doc = core.library.get("ok", "v1")
+            self.assertEqual(full, "ok/v1")
+            self.assertEqual(doc["layout"]["layers"][1], {"source": "mirror-x", "of": 1})
+            self.assertEqual(doc["candidate"]["layerList"][1]["places"][0]["rect"][0], 1200 - 400)
+
+    def test_bad_layouts(self):
+        for bad in ({}, {"layers": []}, {"layers": [{"source": "copy", "of": 1}]},
+                    {"layers": [{"source": "own", "boxes": [[0, 0, 45]]}]},
+                    {"layers": [{"source": "own", "boxes": [[0, "x", 0]]}]},
+                    {"layers": [{"source": "own", "boxes": [[0, 0, 0]], "order": [0, 0]}]},
+                    {"layers": [{"source": "own", "boxes": [[0, 0, 0]], "order": [3]}]},
+                    {"layers": [{"source": "own", "boxes": []}, {"source": "copy", "of": 2}]},
+                    {"layers": [{"source": "spin"}]}):
+            with self.assertRaises(ValueError, msg=bad):
+                generator.evaluate({}, bad)
+
+
 class LibraryTest(unittest.TestCase):
 
     def setUp(self):
@@ -276,6 +344,24 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.call("POST", "/patterns/web-a/v2/activate")[1], {"active": "web-a/v2"})
         self.assertEqual(self.call("DELETE", "/patterns/web-a/v1")[0], 204)
         self.assertEqual(self.call("GET", "/patterns/web-a/v1")[0], 404)
+
+    def test_hand_built_layout_evaluate_save_import(self):
+        lay = {"layers": [{"source": "own", "boxes": [[0, 0, 0], [400, 0, 0], [0, 300, 90]], "order": [2]},
+                          {"source": "rotate180", "of": 1}]}
+        status, r = self.call("POST", "/evaluate", {"inputs": {}, "layout": lay})
+        self.assertEqual(status, 200)
+        self.assertIn("layerTypes", r["candidate"])                       # compact, as /generate
+        self.assertEqual(r["candidate"]["total"], 6)
+        status, s = self.call("POST", "/patterns/hand", {"name": "Hand", "inputs": r["inputs"], "layout": lay})
+        self.assertEqual((status, s["saved"]), (201, "hand/v1"))
+        self.assertEqual(self.call("GET", "/patterns")[1]["patterns"][0]["versions"][0]["kind"], "manual")
+        status, exported = self.call("GET", "/patterns/hand/v1/export", raw=True)
+        status, imp = self.call("POST", "/import", json.loads(exported))
+        self.assertEqual((status, imp["saved"]), (201, "hand/v2"))
+        self.assertEqual(self.call("GET", "/patterns/hand/v2")[1]["layout"], r["layout"])
+        lay["layers"][0]["boxes"].append([10, 10, 0])                         # overlaps: refused
+        self.assertEqual(self.call("POST", "/patterns/hand", {"inputs": {}, "layout": lay})[0], 400)
+        self.assertEqual(self.call("POST", "/evaluate", {"inputs": {}})[0], 400)
 
     def test_errors(self):
         status, body = self.call("POST", "/generate", {"case": {"length": "big"}})

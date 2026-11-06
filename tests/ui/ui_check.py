@@ -23,6 +23,24 @@ from tests.framework.uidriver import Browser  # noqa: E402
 PORT = int(os.environ.get(app.ENV + "_PORT", app.PORT))
 URL = f"http://127.0.0.1:{PORT}/{app.NAME}/"
 
+
+# synthetic pointer events in view coordinates (mm; x along the front, y away from the robot)
+POINTER_JS = """
+window.T = {
+  at(vx, vy) { const svg = $('layer-svg'); const pt = svg.createSVGPoint(); pt.x = vx; pt.y = -vy;
+               const p = pt.matrixTransform(svg.getScreenCTM()); return [p.x, p.y]; },
+  ev(type, target, x, y) { target.dispatchEvent(new PointerEvent(type, {bubbles: true, cancelable: true, clientX: x,
+               clientY: y, button: 0, pointerId: 1, isPrimary: true})); },
+  drag(target, vx, vy) { const r = target.getBoundingClientRect(); const sx = r.left + r.width / 2, sy = r.top + r.height / 2;
+               this.ev('pointerdown', target, sx, sy); const [x, y] = this.at(vx, vy);
+               for (let k = 1; k <= 5; k++) this.ev('pointermove', document.elementFromPoint(sx + (x - sx) * k / 5, sy + (y - sy) * k / 5) || document.body, sx + (x - sx) * k / 5, sy + (y - sy) * k / 5);
+               this.ev('pointerup', document.elementFromPoint(x, y) || document.body, x, y); },
+  key(k) { document.body.dispatchEvent(new KeyboardEvent('keydown', {key: k, bubbles: true})); },
+  cases() { return document.querySelectorAll('#layer-svg rect.case').length; },
+  fresh() { return S.edit && S.edit.evalSeq === S.edit.seq; },
+};
+"""
+
 b = Browser(screenshots=sys.argv[1] if len(sys.argv) > 1 else None, width=1440, height=1000)
 try:
     b.open(URL + "?token=dev")
@@ -111,6 +129,93 @@ try:
     b.js("document.querySelector('#pattern-table tbody tr [data-a=open]').click()")
     b.check(b.until("!$('view-editor').hidden && $('cand-title').textContent.startsWith('case-a-on-eur/v2')"),
             "open a saved version in the editor")
+    # hand-built layouts: edit the saved version (300 x 200, 16 per layer)
+    b.js(POINTER_JS)
+    b.click("#edit-start")
+    b.check(b.until("!$('edit-bar').hidden && T.fresh() && document.querySelectorAll('#layer-svg rect.case.grab').length === 16"),
+            "editor open with the 16 cases of layer 1")
+    b.shot("6-editor")
+    # drag case 0 onto its neighbour: it turns red, and the core reports the overlap
+    b.js("const b0 = S.edit.layers[0].boxes[0]; window._b0 = b0.slice(); "
+         "T.drag(document.querySelector('#layer-svg rect[data-i=\"0\"]'), S.edit.layers[0].boxes[1][0] + 150, S.edit.layers[0].boxes[1][1] + 100)")
+    b.check(b.until("T.fresh() && document.querySelectorAll('#layer-svg rect.case.bad').length >= 2"), "overlap shown in red")
+    b.check(b.until("$('cand-warnings').textContent.includes('overlap')"), "overlap warning from the core")
+    b.shot("7-overlap")
+    # remove it (selected after the drag) with the Delete key, then drag a new one from the tray into the gap
+    b.js("T.key('Delete')")
+    b.check(b.until("T.fresh() && T.cases() === 15 && !$('cand-warnings').textContent.includes('overlap')"), "Delete removes the case")
+    b.js("const [x0, y0, rot] = window._b0; const w = rot === 0 ? 300 : 200, h = rot === 0 ? 200 : 300; "
+         "T.drag($('tray-' + rot), x0 + w / 2 + 4, y0 + h / 2 - 3)")
+    b.check(b.until("T.fresh() && T.cases() === 16 && document.querySelectorAll('#layer-svg rect.case.bad').length === 0"),
+            "a case dragged from the tray snaps into the gap")
+    b.check(b.js("const n = S.edit.layers[0].boxes[15]; return Math.abs(n[0] - window._b0[0]) < 0.01 && Math.abs(n[1] - window._b0[1]) < 0.01"),
+            "snapped exactly to the neighbours' edges")
+    # turn a case with R: the core checks it at once
+    b.js("S.edit.sel = 15; T.key('r')")
+    b.check(b.until("T.fresh() && S.edit.layers[0].boxes[15][2] !== window._b0[2]"), "R turns the selected case")
+    b.js("T.key('r')")
+    b.check(b.until("T.fresh() && document.querySelectorAll('#layer-svg rect.case.bad').length === 0"), "turned back")
+    # the place order by clicking: two cases, the rest automatic
+    b.click("#ed-order")
+    b.js("for (const i of [3, 7]) T.ev('pointerdown', document.querySelector('#layer-svg rect[data-i=\"' + i + '\"]'), 0, 0)")
+    b.check(b.until("$('ed-order').textContent.includes('2 of 16')"), "order clicks counted")
+    b.shot("8-order")
+    b.click("#ed-order")
+    b.check(b.until("T.fresh() && S.cand.layerList[0].places[0].i === 3 && S.cand.layerList[0].places[1].i === 7"),
+            "hand-set order: the clicked cases come first")
+    # layer 2: its own layout with one case fewer; layer 3: a copy of layer 1
+    b.click("#layer-next")
+    b.check(b.until("$('layer-label').textContent.includes('Layer 2') && !$('ed-of').hidden"), "layer 2 comes from layer 1")
+    b.set_value("#ed-source", "own")
+    b.check(b.until("T.fresh() && $('ed-of').hidden && document.querySelectorAll('#layer-svg rect.case.grab').length === 16"),
+            "layer 2 detached as its own layout")
+    b.js("S.edit.sel = 0; T.key('Delete')")
+    b.check(b.until("T.fresh() && $('cand-facts').textContent.includes('in ' + S.edit.layers.length + ' layers')"), "layers with different counts")
+    b.shot("9-layer2")
+    n_layers = b.js("return S.edit.layers.length")
+    b.click("#ed-add")
+    b.check(b.until(f"T.fresh() && $('layer-label').textContent.includes('Layer {n_layers + 1} / {n_layers + 1}') && $('layer-label').textContent.includes('copy of layer')"),
+            "+ Layer continues the alternation")
+    b.click("#ed-fill")
+    b.check(b.until("T.fresh() && !$('banner').hidden && /layer\\(s\\) added|No more layers fit/.test($('banner').textContent)"),
+            "Fill to limit adds layers up to the load limits (or says none fit)")
+    # save it: a new version with the layout
+    b.click("#save")
+    b.check(b.until("$('saved-as').textContent.includes('case-a-on-eur/v3') && $('edit-bar').hidden"), "hand-built layout saved as v3")
+    b.check(b.until("$('dl-paths').textContent.includes('case-a-on-eur/v3')"), "Data Layer paths of v3")
+    b.click("#play-reset")
+    b.click("#play-step")
+    b.check(b.until("$('play-pos').textContent.startsWith('case 1 of')"), "playback of a hand-built layout")
+    b.click("#play-reset")
+    b.click("#tab-patterns")
+    b.check(b.until("$('pattern-table').textContent.includes('by hand')"), "listed as built by hand")
+    b.click("#tab-editor")
+    # open it again for editing: the layout comes back, not a generated guess
+    b.click("#edit-start")
+    b.check(b.until("T.fresh() && S.edit.layers[1].source === 'own' && S.edit.layers[0].order.join() === '3,7'"),
+            "saved layout reopens with its sources and order")
+    b.click("#ed-done")
+    b.check(b.until("$('edit-bar').hidden && !$('edit-start').hidden"), "Done leaves the editor")
+    # a blank pallet: drag two cases in, snapping to the pallet corner and to each other
+    b.click("#blank")
+    b.check(b.until("!$('edit-bar').hidden && T.fresh() && T.cases() === 0"), "blank layout")
+    b.js("T.drag($('tray-0'), 150 + 6, 100 + 5)")
+    b.check(b.until("T.fresh() && T.cases() === 1"), "first case from the tray")
+    b.check(b.js("const n = S.edit.layers[0].boxes[0]; return n[0] === 0 && n[1] === 0"), "snapped to the pallet corner")
+    b.js("T.drag($('tray-90'), 300 + 100 + 7, 150 - 4)")
+    b.check(b.until("T.fresh() && T.cases() === 2"), "second case, turned")
+    b.check(b.js("const n = S.edit.layers[0].boxes[1]; return n[0] === 300 && n[1] === 0 && n[2] === 90"),
+            "snapped edge to edge with the first case")
+    b.shot("10-blank")
+    b.set_value("#ed-snap", "off")
+    b.js("T.drag($('tray-0'), 900 + 3, 600 + 3)")
+    b.check(b.until("T.fresh() && T.cases() === 3"), "third case with snapping off")
+    b.check(b.js("const n = S.edit.layers[0].boxes[2]; return Math.abs(n[0] - 753) < 2 && Math.abs(n[1] - 503) < 2"),
+            "no snapping when it is off")
+    b.set_value("#ed-snap", "edges+grid")
+    b.js("window.confirm = () => true")
+    b.click("#generate")
+    b.check(b.until("$('edit-bar').hidden && document.querySelectorAll('.cand').length >= 2"), "Generate leaves the editor")
     # an input error is shown, not swallowed
     b.set_value("[data-path='case.length']", "9000")
     b.click("#generate")

@@ -71,6 +71,18 @@ class Core:
                 return self.library.save(pid, name, result["inputs"], cand)
         raise ValueError(f"candidate {candidate_id!r} is not among the results for these inputs")
 
+    def evaluate(self, inputs: dict, layout: dict) -> dict:
+        return generator.evaluate(inputs, layout, compact=True)
+
+    def save_layout(self, pid: str, name: str, inputs: dict, layout: dict) -> str:
+        """Evaluates a hand-built layout again and saves it as a new version (refused if a layer is empty or cases
+        overlap)."""
+        result = generator.evaluate(inputs, layout)
+        problems = generator.save_problems(result)
+        if problems:
+            raise ValueError("can't save: " + "; ".join(problems))
+        return self.library.save(pid, name, result["inputs"], result["candidate"], result["layout"])
+
     def activate(self, ref: str) -> str:
         return self.library.activate(ref)
 
