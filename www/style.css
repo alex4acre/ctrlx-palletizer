@@ -86,7 +86,7 @@ svg .labelside { stroke: var(--accent); stroke-width: 2.5; vector-effect: non-sc
 svg .num { fill: var(--text); text-anchor: middle; dominant-baseline: central; pointer-events: none; font-weight: 600; }
 svg .num.cur { fill: var(--accent-text); }
 svg .num.todo { fill: var(--muted); font-weight: 400; }
-svg .robot { fill: var(--muted); text-anchor: middle; font-size: 13px; }
+svg .robot { fill: var(--muted); text-anchor: middle; }
 svg .ax-x { stroke: var(--err); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
 svg .ax-y { stroke: var(--ok); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
 svg .ax-t-x { fill: var(--err); font-weight: 700; }
