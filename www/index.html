@@ -23,6 +23,10 @@
   <main id="view-editor" class="editor">
     <aside class="card setup">
       <form id="setup" autocomplete="off" onsubmit="return false">
+        <div class="setup-actions">
+          <button id="generate" class="primary block" type="button">Generate</button>
+          <p id="stale-hint" class="hint stale-hint" hidden>Inputs changed: press Generate (or Enter) for new candidates.</p>
+        </div>
         <fieldset>
           <legend>Pallet</legend>
           <label class="wide">Type
@@ -142,7 +146,6 @@
           </div>
           <label title="A case resting on less than this share of its base is flagged">Minimum support <span class="u">%</span><input type="number" data-path="optimize.minSupport" min="0" max="100" step="1"></label>
         </fieldset>
-        <button id="generate" class="primary block" type="button">Generate</button>
       </form>
     </aside>
 
@@ -233,6 +236,10 @@
       <p id="no-patterns" class="hint" hidden>No saved patterns yet. Make one in the Editor.</p>
     </section>
   </main>
+
+  <div id="busy" class="busy" hidden role="status" aria-live="polite">
+    <div class="busy-box"><div class="spinner"></div><div id="busy-text">Working...</div></div>
+  </div>
 
   <script src="framework/ctrlx.js"></script>
   <script src="app.js"></script>

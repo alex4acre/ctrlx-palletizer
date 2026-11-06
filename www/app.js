@@ -83,17 +83,39 @@ function formRules() {
 // ---------------------------------------------------------------------------------------------------
 // generate + candidates
 
-let genTimer = null;
-function generateSoon() {
-  clearTimeout(genTimer);
-  genTimer = setTimeout(generate, 450);
+// The busy overlay: shown while a call to the core runs (after a short delay, so quick calls don't flash it).
+let busyCount = 0;
+let busyTimer = null;
+async function busy(text, fn) {
+  busyCount++;
+  $("busy-text").textContent = text;
+  if (busyCount === 1) busyTimer = setTimeout(() => { $("busy").hidden = false; }, 150);
+  try {
+    return await fn();
+  } finally {
+    busyCount--;
+    if (busyCount === 0) {
+      clearTimeout(busyTimer);
+      $("busy").hidden = true;
+    }
+  }
+}
+
+// Inputs changed since the shown candidates were made: dim them until Generate is pressed.
+function setStale(stale) {
+  $("stale-hint").hidden = !stale;
+  $("generate").classList.toggle("changed", stale);
+  $("candidates").classList.toggle("stale", stale);
+  $("layer-card").classList.toggle("stale", stale);
+  $("save-card").classList.toggle("stale", stale);
 }
 
 async function generate() {
-  clearTimeout(genTimer);
+  $("generate").disabled = true;
   try {
-    const r = await api("POST", "/generate", readForm());
+    const r = await busy("Generating patterns...", () => api("POST", "/generate", readForm()));
     banner("");
+    setStale(false);
     S.inputs = r.inputs;
     S.candidates = r.candidates;
     $("bound").textContent = `Upper bound (area): ${r.bound} per layer`;
@@ -101,6 +123,8 @@ async function generate() {
     renderCandidates();
   } catch (e) {
     banner(e.message);
+  } finally {
+    $("generate").disabled = false;
   }
 }
 
@@ -402,8 +426,8 @@ async function save(activate) {
   const id = $("save-id").value.trim() || slug($("save-name").value);
   if (!id) { banner("Give the pattern a name or an id"); return; }
   try {
-    const r = await api("POST", "/patterns/" + encodeURIComponent(id),
-      { name: $("save-name").value.trim() || id, inputs: S.inputs, candidate: S.cand.id, activate });
+    const r = await busy("Saving...", () => api("POST", "/patterns/" + encodeURIComponent(id),
+      { name: $("save-name").value.trim() || id, inputs: S.inputs, candidate: S.cand.id, activate }));
     banner(`Saved ${r.saved}` + (activate ? " and activated" : ""), true);
     await refreshLibrary();
     const doc = await api("GET", "/patterns/" + r.saved);
@@ -464,8 +488,9 @@ async function patternAction(action, pat, ver) {
   const ref = `${pat.id}/${ver}`;
   try {
     if (action === "open") {
-      const doc = await api("GET", "/patterns/" + ref);
+      const doc = await busy("Loading...", () => api("GET", "/patterns/" + ref));
       S.inputs = doc.inputs;
+      setStale(false);
       fillForm(doc.inputs);
       $("save-name").value = doc.name;
       $("save-id").value = doc.id;
@@ -505,7 +530,7 @@ $("import-file").onchange = async () => {
   if (!f) return;
   try {
     const doc = JSON.parse(await f.text());
-    const r = await api("POST", "/import", doc);
+    const r = await busy("Importing...", () => api("POST", "/import", doc));
     banner("Imported as " + r.saved, true);
     await refreshLibrary();
   } catch (e) {
@@ -543,11 +568,14 @@ async function start() {
   const cfg = await api("GET", "/config");
   const last = cfg.lastInputs && Object.keys(cfg.lastInputs).length ? cfg.lastInputs : S.options.defaults;
   fillForm(last);
+  const changed = () => { formRules(); if (S.cand) setStale(true); };
   document.querySelectorAll("#setup input, #setup select").forEach((e) => {
-    e.addEventListener("change", () => { formRules(); generateSoon(); });
-    if (e.type === "number" || e.type === "text") e.addEventListener("input", () => { formRules(); generateSoon(); });
+    e.addEventListener("change", changed);
+    if (e.type === "number" || e.type === "text") e.addEventListener("input", changed);
   });
-  $("layers-max").addEventListener("change", () => { formRules(); generateSoon(); });
+  $("setup").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && ev.target.tagName === "INPUT") { ev.preventDefault(); generate(); }
+  });
   $("generate").onclick = generate;
   await refreshLibrary();
   if (location.pathname.replace(/\/$/, "").endsWith("/patterns")) showView("patterns");

@@ -13,6 +13,7 @@ Stop the backend and geckodriver by PID afterwards.
 import json
 import os
 import sys
+import time
 import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -33,9 +34,27 @@ try:
     # a smaller case: the candidates follow the inputs
     b.set_value("[data-path='case.length']", "300")
     b.set_value("[data-path='case.width']", "200")
+    b.check(b.until("!$('stale-hint').hidden && $('candidates').classList.contains('stale')"),
+            "changed inputs dim the old results, no automatic generate")
+    b.check(b.js("return document.querySelectorAll('#layer-svg rect.case').length") == 8, "still the old layout")
+    b.check(b.js("const r = $('generate').getBoundingClientRect(); return r.top >= 0 && r.bottom < 200"),
+            "Generate is at the top")
+    time.sleep(0.4)                                   # let the fade finish
+    b.shot("1b-stale")
+    b.click("#generate")
     b.check(b.until("document.querySelectorAll('#layer-svg rect.case').length === 16"), "300 x 200: 16 per layer")
+    b.check(b.until("$('stale-hint').hidden && $('busy').hidden"), "stale hint and busy overlay gone")
     b.set_value("[data-path='case.labelFace']", "length-side")
+    b.js("const e = document.querySelector(\"[data-path='case.height']\"); "
+         "e.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
     b.check(b.until("document.querySelectorAll('#layer-svg line.labelside').length > 0"), "label sides drawn")
+    # a slow core: the spinner covers the page while the call runs
+    b.js("window._fetch = window.fetch; window.fetch = (...a) => new Promise((r) => setTimeout(() => r(window._fetch(...a)), 1500));")
+    b.click("#generate")
+    b.check(b.until("!$('busy').hidden && $('generate').disabled", 3), "spinner shown during a slow generate")
+    b.shot("1c-spinner")
+    b.check(b.until("$('busy').hidden && !$('generate').disabled", 8), "spinner gone when the answer is in")
+    b.js("window.fetch = window._fetch;")
     # second candidate, layer 2 shows the layer below
     b.click("#cand-1")
     b.check(b.until("$('cand-1').classList.contains('sel')"), "second candidate selected")
@@ -79,6 +98,7 @@ try:
             "open a saved version in the editor")
     # an input error is shown, not swallowed
     b.set_value("[data-path='case.length']", "9000")
+    b.click("#generate")
     b.check(b.until("!$('banner').hidden && $('banner').textContent.includes('case.length')"), "input error shown")
 finally:
     b.close()

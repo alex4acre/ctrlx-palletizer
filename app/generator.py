@@ -395,6 +395,8 @@ def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
     pick = (F / 2, -r["pickDistance"])
     corner = r["origin"]
     layer_list, flat, path, blocked_total = [], [], 0.0, 0
+    orders = {"A": order_layer(boxes_a, ap["lateral"], g)}       # each layer type is ordered once
+    orders["B"] = orders["A"] if how_b == "none" else order_layer(boxes_b, ap["lateral"], g)
     z = 0.0
     for L in range(1, layers + 1):
         typ = "A" if how_b == "none" or L % 2 == 1 else "B"
@@ -404,7 +406,7 @@ def _candidate(i, cid, kind, name, boxes_a, F, D, ohF, ohD, g, bound):
         z_base, z_top = z, z + c["height"]
         z = z_top
         places = []
-        for k, (b, dx, dy, blocked) in enumerate(order_layer(boxes, ap["lateral"], g), start=1):
+        for k, (b, dx, dy, blocked) in enumerate(orders[typ], start=1):
             cx, cy = b.x0 + b.w / 2, b.y0 + b.h / 2
             X, Y = to_pallet(corner, F, D, cx, cy)
             DX, DY = vec_to_pallet(corner, dx, dy)
